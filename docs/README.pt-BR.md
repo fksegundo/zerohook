@@ -104,7 +104,7 @@ npm run deploy:cloudflare
 ## Segurança e Privacidade
 
 - **Zero persistência**: payloads, headers e credenciais nunca tocam banco de dados, disco ou logs. Na Cloudflare Workers, o Durable Object usa a **WebSocket Hibernation API** com `serializeAttachment()` (zero disco e zero custo de duração GB-s enquanto ocioso).
-- **Controle de Dono vs. Observador**: a primeira aba conectada recebe um `ownerSecret` de sessão (guardado apenas em `sessionStorage`, nunca na URL). Abas extras entram como observadoras somente leitura com credenciais mascaradas e não podem resetar nem alterar a configuração.
+- **Privado por padrão (Owner Token + observadores opt-in)**: a primeira aba conectada recebe um **Owner Token** de sessão (guardado apenas em `sessionStorage`, nunca na URL). Se outra pessoa abrir um endpoint já ativo, o acesso fica **bloqueado** (nenhum payload ou config é exposto) e a tela solicita o Owner Token ou oferece 1 clique para gerar um novo endpoint. O dono pode ativar opcionalmente **observadores somente leitura** (com credenciais mascaradas) para debug em equipe.
 - **Respostas de webhook isoladas (sandbox)**: toda resposta em `/h/*` força `Content-Security-Policy: sandbox`, `X-Content-Type-Options: nosniff` e `X-Frame-Options: DENY`, além de bloquear `Set-Cookie`, CSP, CORS e headers hop-by-hop contra phishing na mesma origem.
 - **Headers de segurança na UI**: CSP restritivo (`frame-ancestors 'none'`), `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` (impede vazamento do ID no hash) e `Permissions-Policy`.
 - **Limites contra abuso**: preview truncado em `512 KB`, rejeição rígida `413 Payload Too Large` acima de `2 MB`, máximo de `50` WebSockets simultâneos por endpoint, além de teto global de endpoints e rate limit por IP no Node.js.

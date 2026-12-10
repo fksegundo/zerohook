@@ -73,6 +73,7 @@ export function createDefaultConfig(): EndpointConfig {
       ...DEFAULT_ENDPOINT_CONFIG.response,
       headers: [],
     },
+    allowObservers: false,
   };
 }
 
@@ -154,6 +155,7 @@ export function sanitizeConfig(
       headers,
       delayMs: safeDelay,
     },
+    allowObservers: Boolean(raw?.allowObservers),
   };
 }
 
@@ -178,6 +180,7 @@ export function redactConfigForObserver(config: EndpointConfig): EndpointConfig 
       ...config.response,
       headers: config.response.headers.map((h) => ({ ...h })),
     },
+    allowObservers: config.allowObservers,
   };
 }
 

@@ -41,6 +41,7 @@ const MIME_TYPES: Record<string, string> = {
 interface TrackedSocket {
   ws: WebSocket;
   isOwner: boolean;
+  locked: boolean;
   isAlive: boolean;
 }
 
@@ -333,6 +334,10 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
         }
       }
 
+      const activePeers = hub
+        ? Array.from(hub.sockets).filter((p) => !p.locked)
+        : [];
+
       const outcome = buildWebhookOutcome({
         method: req.method || "GET",
         url: url.toString(),
@@ -345,13 +350,11 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
         clientIp,
         country: null,
         config,
-        activeListeners: hub ? hub.sockets.size : 0,
+        activeListeners: activePeers.length,
       });
 
-      if (hub) {
-        for (const peer of hub.sockets) {
-          sendJson(peer.ws, { type: "webhook", payload: outcome.event });
-        }
+      for (const peer of activePeers) {
+        sendJson(peer.ws, { type: "webhook", payload: outcome.event });
       }
 
       if (outcome.delayMs > 0) {
@@ -439,10 +442,19 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
 
     const activeHub = hub!;
 
+    const broadcastActiveCount = () => {
+      const unlocked = Array.from(activeHub.sockets).filter((p) => !p.locked);
+      for (const p of unlocked) {
+        sendJson(p.ws, { type: "listeners", listeners: unlocked.length });
+      }
+    };
+
     wss.handleUpgrade(req, socket, head, (ws) => {
+      const locked = !isFirstListener && !activeHub.config.allowObservers;
       const peer: TrackedSocket = {
         ws,
         isOwner: isFirstListener,
+        locked,
         isAlive: true,
       };
       activeHub.sockets.add(peer);
@@ -451,22 +463,36 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
         peer.isAlive = true;
       });
 
-      sendJson(ws, {
-        type: "connected",
-        listeners: activeHub.sockets.size,
-        isOwner: isFirstListener,
-        ...(isFirstListener ? { ownerSecret: activeHub.ownerSecret } : {}),
-        config: isFirstListener
-          ? activeHub.config
-          : redactConfigForObserver(activeHub.config),
-      });
+      const unlockedPeers = Array.from(activeHub.sockets).filter(
+        (p) => !p.locked
+      );
 
-      for (const other of activeHub.sockets) {
-        if (other !== peer) {
-          sendJson(other.ws, {
-            type: "listeners",
-            listeners: activeHub.sockets.size,
-          });
+      if (locked) {
+        sendJson(ws, {
+          type: "connected",
+          listeners: unlockedPeers.length,
+          isOwner: false,
+          locked: true,
+        });
+      } else {
+        sendJson(ws, {
+          type: "connected",
+          listeners: unlockedPeers.length,
+          isOwner: isFirstListener,
+          locked: false,
+          ...(isFirstListener ? { ownerSecret: activeHub.ownerSecret } : {}),
+          config: isFirstListener
+            ? activeHub.config
+            : redactConfigForObserver(activeHub.config),
+        });
+
+        for (const other of unlockedPeers) {
+          if (other !== peer) {
+            sendJson(other.ws, {
+              type: "listeners",
+              listeners: unlockedPeers.length,
+            });
+          }
         }
       }
 
@@ -487,10 +513,16 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
         if (msg.type === "claim_owner") {
           if (
             typeof msg.ownerSecret === "string" &&
+            msg.ownerSecret.length > 0 &&
             timingSafeEqual(msg.ownerSecret, activeHub.ownerSecret)
           ) {
+            const wasLocked = peer.locked;
             peer.isOwner = true;
+            peer.locked = false;
             sendJson(ws, { type: "owner_granted", config: activeHub.config });
+            if (wasLocked) broadcastActiveCount();
+          } else {
+            sendJson(ws, { type: "owner_denied" });
           }
           return;
         }
@@ -499,6 +531,7 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
           const authorized =
             peer.isOwner ||
             (typeof msg.ownerSecret === "string" &&
+              msg.ownerSecret.length > 0 &&
               timingSafeEqual(msg.ownerSecret, activeHub.ownerSecret));
 
           if (!authorized) {
@@ -512,10 +545,18 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
 
           activeHub.config = sanitizeConfig(msg.config);
           const redacted = redactConfigForObserver(activeHub.config);
+          let countChanged = false;
 
           for (const other of activeHub.sockets) {
+            const prevLocked = other.locked;
+            const nextLocked = !other.isOwner && !activeHub.config.allowObservers;
+            other.locked = nextLocked;
+            if (prevLocked !== nextLocked) countChanged = true;
+
             if (other === peer) {
               sendJson(other.ws, { type: "config_ack" });
+            } else if (nextLocked) {
+              if (!prevLocked) sendJson(other.ws, { type: "locked" });
             } else {
               sendJson(other.ws, {
                 type: "config_updated",
@@ -523,6 +564,8 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
               });
             }
           }
+
+          if (countChanged) broadcastActiveCount();
         }
       });
 
@@ -531,12 +574,7 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
         if (activeHub.sockets.size === 0) {
           hubs.delete(id);
         } else {
-          for (const other of activeHub.sockets) {
-            sendJson(other.ws, {
-              type: "listeners",
-              listeners: activeHub.sockets.size,
-            });
-          }
+          broadcastActiveCount();
         }
       };
 

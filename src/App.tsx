@@ -80,6 +80,10 @@ export default function App() {
     structuredClone(DEFAULT_ENDPOINT_CONFIG)
   );
   const [isOwner, setIsOwner] = useState<boolean>(true);
+  const [isLocked, setIsLocked] = useState<boolean>(false);
+  const [ownerSecret, setOwnerSecret] = useState<string | null>(null);
+  const [unlockInput, setUnlockInput] = useState("");
+  const [unlockError, setUnlockError] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
 
   // Forwarding settings (kept only in memory)
@@ -218,7 +222,10 @@ export default function App() {
             setListeners(msg.listeners);
             if (msg.isOwner && msg.ownerSecret) {
               ownerSecretRef.current = msg.ownerSecret;
+              setOwnerSecret(msg.ownerSecret);
               setIsOwner(true);
+              setIsLocked(false);
+              setUnlockError(false);
               try {
                 sessionStorage.setItem(ownerStorageKey, msg.ownerSecret);
               } catch {
@@ -226,12 +233,15 @@ export default function App() {
               }
               if (hasUserEditedConfigRef.current) {
                 sendConfigOverWs(ws, configRef.current);
-              } else {
+              } else if (msg.config) {
                 setConfig(msg.config);
               }
             } else {
               setIsOwner(false);
-              setConfig(msg.config);
+              setIsLocked(Boolean(msg.locked));
+              if (msg.config) {
+                setConfig(msg.config);
+              }
               let savedSecret: string | null = ownerSecretRef.current;
               if (!savedSecret) {
                 try {
@@ -252,8 +262,24 @@ export default function App() {
             }
           } else if (msg.type === "owner_granted") {
             setIsOwner(true);
+            setIsLocked(false);
+            setUnlockError(false);
+            if (ownerSecretRef.current) {
+              setOwnerSecret(ownerSecretRef.current);
+              try {
+                sessionStorage.setItem(ownerStorageKey, ownerSecretRef.current);
+              } catch {
+                // Ignore storage errors
+              }
+            }
             setConfig(msg.config);
+          } else if (msg.type === "owner_denied") {
+            setUnlockError(true);
+          } else if (msg.type === "locked") {
+            setIsOwner(false);
+            setIsLocked(true);
           } else if (msg.type === "config_updated") {
+            setIsLocked(false);
             setConfig(msg.config);
           } else if (msg.type === "listeners") {
             setListeners(msg.listeners);
@@ -374,12 +400,29 @@ export default function App() {
     window.history.replaceState(null, "", `#/${nextId}`);
     ownerSecretRef.current = null;
     hasUserEditedConfigRef.current = false;
+    setOwnerSecret(null);
     setIsOwner(true);
+    setIsLocked(false);
+    setUnlockInput("");
+    setUnlockError(false);
     setConfig(structuredClone(DEFAULT_ENDPOINT_CONFIG));
     setEndpointId(nextId);
     setEvents([]);
     setSelectedId(null);
     setUnreadIds(new Set());
+  };
+
+  const handleUnlockSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const token = unlockInput.trim();
+    if (!token || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    setUnlockError(false);
+    ownerSecretRef.current = token;
+    wsRef.current.send(
+      JSON.stringify({ type: "claim_owner", ownerSecret: token })
+    );
   };
 
   const handleCopyUrl = async () => {
@@ -527,7 +570,7 @@ export default function App() {
                   <span className="hidden rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300 sm:inline-flex">
                     {t.zeroStorageBadge}
                   </span>
-                  {!isOwner && (
+                  {!isOwner && !isLocked && (
                     <span className="rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[10px] font-medium text-sky-300">
                       {t.observerBadge}
                     </span>
@@ -711,7 +754,63 @@ export default function App() {
           </div>
         </header>
 
-        {/* Main Split Workspace */}
+        {/* Main Split Workspace or Locked Screen */}
+        {isLocked ? (
+          <div className="flex flex-1 items-center justify-center p-6">
+            <div className="w-full max-w-md space-y-5 rounded-xl border border-zinc-800 bg-zinc-900/70 p-6 shadow-2xl">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-amber-500/15 ring-1 ring-amber-500/30">
+                  <Lock className="h-5 w-5 text-amber-400" />
+                </div>
+                <div>
+                  <h1 className="text-base font-bold text-zinc-100">
+                    {t.lockedTitle}
+                  </h1>
+                  <p className="font-mono text-xs text-zinc-500">
+                    /h/{endpointId}
+                  </p>
+                </div>
+              </div>
+
+              <p className="text-xs leading-relaxed text-zinc-400">
+                {t.lockedDescription}
+              </p>
+
+              <form onSubmit={handleUnlockSubmit} className="space-y-3">
+                <input
+                  type="password"
+                  value={unlockInput}
+                  onChange={(e) => {
+                    setUnlockInput(e.target.value);
+                    setUnlockError(false);
+                  }}
+                  placeholder={t.ownerTokenPlaceholder}
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
+                />
+                {unlockError && (
+                  <p className="text-xs text-rose-400">{t.invalidOwnerToken}</p>
+                )}
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="submit"
+                    disabled={!unlockInput.trim()}
+                    className="flex-1 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-50"
+                  >
+                    {t.unlockBtn}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleNewEndpoint}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    {t.generateNewEndpoint}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        ) : (
         <div className="flex min-h-0 flex-1 flex-col md:flex-row">
           {/* Left Sidebar: Request List */}
           <aside className="flex h-64 w-full shrink-0 flex-col border-b border-zinc-800/90 bg-zinc-950/60 md:h-auto md:w-80 md:border-r md:border-b-0 lg:w-96">
@@ -936,12 +1035,14 @@ export default function App() {
             )}
           </main>
         </div>
+        )}
 
         {/* Config Modal */}
         <ConfigModal
           open={configOpen}
           onClose={() => setConfigOpen(false)}
           isOwner={isOwner}
+          ownerSecret={ownerSecret}
           config={config}
           onChangeConfig={handleChangeConfig}
           forwardUrl={forwardUrl}

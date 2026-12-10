@@ -25,6 +25,8 @@ export interface ResponseConfig {
 export interface EndpointConfig {
   auth: AuthConfig;
   response: ResponseConfig;
+  /** Opt-in: allow additional tabs without ownerSecret to view incoming webhooks read-only */
+  allowObservers: boolean;
 }
 
 export interface ResponseSentSummary {
@@ -63,10 +65,13 @@ export type ServerToClientMessage =
       type: "connected";
       listeners: number;
       isOwner: boolean;
+      locked: boolean;
       ownerSecret?: string;
-      config: EndpointConfig;
+      config?: EndpointConfig;
     }
   | { type: "owner_granted"; config: EndpointConfig }
+  | { type: "owner_denied" }
+  | { type: "locked" }
   | { type: "listeners"; listeners: number }
   | { type: "config_updated"; config: EndpointConfig }
   | { type: "config_ack" }
@@ -88,4 +93,5 @@ export const DEFAULT_ENDPOINT_CONFIG: EndpointConfig = {
     headers: [],
     delayMs: 0,
   },
+  allowObservers: false,
 };

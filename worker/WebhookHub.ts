@@ -17,6 +17,7 @@ import type {
 
 interface SocketAttachment {
   isOwner: boolean;
+  locked: boolean;
   ownerSecret: string;
   config: EndpointConfig;
 }
@@ -25,15 +26,14 @@ interface SocketAttachment {
  * Zero-storage Durable Object using the WebSocket Hibernation API.
  * - Never writes to ctx.storage or any database.
  * - Idle WebSockets hibernate at zero GB-s duration cost.
- * - Ephemeral session state (ownerSecret + config) is attached to live
- *   WebSockets via serializeAttachment() and vanishes when the last tab closes.
+ * - Private by default: additional tabs on an active endpoint are locked
+ *   until they present ownerSecret or the owner enables allowObservers.
  */
 export class WebhookHub implements DurableObject {
   private ctx: DurableObjectState;
 
   constructor(ctx: DurableObjectState, _env: Env) {
     this.ctx = ctx;
-    // Respond to heartbeat pings without waking the Durable Object from hibernation
     this.ctx.setWebSocketAutoResponse(
       new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}')
     );
@@ -54,30 +54,38 @@ export class WebhookHub implements DurableObject {
 
   private getSessionState(): {
     sockets: WebSocket[];
+    activeSockets: WebSocket[];
     ownerSecret: string | null;
     config: EndpointConfig;
   } {
     const sockets = this.ctx.getWebSockets();
+    const activeSockets: WebSocket[] = [];
+    let ownerSecret: string | null = null;
+    let config: EndpointConfig = createDefaultConfig();
+
     for (const ws of sockets) {
       const att = ws.deserializeAttachment() as SocketAttachment | null;
       if (att && att.ownerSecret && att.config) {
-        return {
-          sockets,
-          ownerSecret: att.ownerSecret,
-          config: att.config,
-        };
+        if (!ownerSecret) {
+          ownerSecret = att.ownerSecret;
+          config = att.config;
+        }
+        if (!att.locked) {
+          activeSockets.push(ws);
+        }
       }
     }
-    return {
-      sockets,
-      ownerSecret: null,
-      config: createDefaultConfig(),
-    };
+
+    return { sockets, activeSockets, ownerSecret, config };
   }
 
   private handleWebSocketUpgrade(): Response {
-    const { sockets, ownerSecret: existingSecret, config: existingConfig } =
-      this.getSessionState();
+    const {
+      sockets,
+      activeSockets,
+      ownerSecret: existingSecret,
+      config: existingConfig,
+    } = this.getSessionState();
 
     if (sockets.length >= MAX_SOCKETS_PER_ENDPOINT) {
       return new Response("Too many listeners on this endpoint", {
@@ -91,27 +99,38 @@ export class WebhookHub implements DurableObject {
     const isFirstListener = existingSecret === null;
     const ownerSecret = isFirstListener ? crypto.randomUUID() : existingSecret;
     const config = isFirstListener ? createDefaultConfig() : existingConfig;
+    const locked = !isFirstListener && !config.allowObservers;
 
     this.ctx.acceptWebSocket(server);
-    const attachment: SocketAttachment = {
+    server.serializeAttachment({
       isOwner: isFirstListener,
+      locked,
       ownerSecret,
       config,
-    };
-    server.serializeAttachment(attachment);
+    } satisfies SocketAttachment);
 
-    const totalListeners = sockets.length + 1;
+    const totalActive = activeSockets.length + (locked ? 0 : 1);
 
-    this.send(server, {
-      type: "connected",
-      listeners: totalListeners,
-      isOwner: isFirstListener,
-      ...(isFirstListener ? { ownerSecret } : {}),
-      config: isFirstListener ? config : redactConfigForObserver(config),
-    });
+    if (locked) {
+      this.send(server, {
+        type: "connected",
+        listeners: totalActive,
+        isOwner: false,
+        locked: true,
+      });
+    } else {
+      this.send(server, {
+        type: "connected",
+        listeners: totalActive,
+        isOwner: isFirstListener,
+        locked: false,
+        ...(isFirstListener ? { ownerSecret } : {}),
+        config: isFirstListener ? config : redactConfigForObserver(config),
+      });
 
-    for (const other of sockets) {
-      this.send(other, { type: "listeners", listeners: totalListeners });
+      for (const other of activeSockets) {
+        this.send(other, { type: "listeners", listeners: totalActive });
+      }
     }
 
     return new Response(null, { status: 101, webSocket: client });
@@ -139,15 +158,22 @@ export class WebhookHub implements DurableObject {
     if (msg.type === "claim_owner") {
       if (
         typeof msg.ownerSecret === "string" &&
+        msg.ownerSecret.length > 0 &&
         timingSafeEqual(msg.ownerSecret, ownerSecret)
       ) {
+        const wasLocked = att.locked;
         ws.serializeAttachment({
-          ...att,
           isOwner: true,
+          locked: false,
           ownerSecret,
           config,
         } satisfies SocketAttachment);
         this.send(ws, { type: "owner_granted", config });
+        if (wasLocked) {
+          this.broadcastActiveListenerCount();
+        }
+      } else {
+        this.send(ws, { type: "owner_denied" });
       }
       return;
     }
@@ -156,6 +182,7 @@ export class WebhookHub implements DurableObject {
       const authorized =
         att.isOwner ||
         (typeof msg.ownerSecret === "string" &&
+          msg.ownerSecret.length > 0 &&
           timingSafeEqual(msg.ownerSecret, ownerSecret));
 
       if (!authorized) {
@@ -169,18 +196,28 @@ export class WebhookHub implements DurableObject {
 
       const nextConfig = sanitizeConfig(msg.config);
       const redacted = redactConfigForObserver(nextConfig);
+      let listenerCountChanged = false;
 
       for (const peer of sockets) {
         const peerAtt = peer.deserializeAttachment() as SocketAttachment | null;
         const peerIsOwner = Boolean(peerAtt?.isOwner || peer === ws);
+        const prevLocked = Boolean(peerAtt?.locked);
+        const nextLocked = !peerIsOwner && !nextConfig.allowObservers;
+        if (prevLocked !== nextLocked) listenerCountChanged = true;
+
         peer.serializeAttachment({
           isOwner: peerIsOwner,
+          locked: nextLocked,
           ownerSecret,
           config: nextConfig,
         } satisfies SocketAttachment);
 
         if (peer === ws) {
           this.send(peer, { type: "config_ack" });
+        } else if (nextLocked) {
+          if (!prevLocked) {
+            this.send(peer, { type: "locked" });
+          }
         } else {
           this.send(peer, {
             type: "config_updated",
@@ -188,21 +225,29 @@ export class WebhookHub implements DurableObject {
           });
         }
       }
+
+      if (listenerCountChanged) {
+        this.broadcastActiveListenerCount();
+      }
     }
   }
 
   webSocketClose(ws: WebSocket): void {
-    this.notifyRemainingListeners(ws);
+    this.broadcastActiveListenerCount(ws);
   }
 
   webSocketError(ws: WebSocket): void {
-    this.notifyRemainingListeners(ws);
+    this.broadcastActiveListenerCount(ws);
   }
 
-  private notifyRemainingListeners(closingWs: WebSocket): void {
+  private broadcastActiveListenerCount(excludeWs?: WebSocket): void {
     const remaining = this.ctx
       .getWebSockets()
-      .filter((s) => s !== closingWs);
+      .filter((s) => {
+        if (s === excludeWs) return false;
+        const att = s.deserializeAttachment() as SocketAttachment | null;
+        return Boolean(att && !att.locked);
+      });
     for (const s of remaining) {
       this.send(s, { type: "listeners", listeners: remaining.length });
     }
@@ -248,7 +293,7 @@ export class WebhookHub implements DurableObject {
       request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
       "127.0.0.1";
 
-    const { sockets, config } = this.getSessionState();
+    const { activeSockets, config } = this.getSessionState();
 
     const outcome = buildWebhookOutcome({
       method: request.method,
@@ -262,11 +307,11 @@ export class WebhookHub implements DurableObject {
       clientIp,
       country: cf?.country ?? null,
       config,
-      activeListeners: sockets.length,
+      activeListeners: activeSockets.length,
     });
 
-    // Pass-through relay immediately to connected browser tabs — nothing persisted
-    for (const ws of sockets) {
+    // Relay ONLY to unlocked (authorized) sockets — never to locked tabs
+    for (const ws of activeSockets) {
       this.send(ws, { type: "webhook", payload: outcome.event });
     }
 

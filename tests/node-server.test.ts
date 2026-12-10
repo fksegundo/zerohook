@@ -65,7 +65,7 @@ describe("Node standalone server integration", () => {
     assert.equal(res.headers.get("content-security-policy"), "sandbox");
   });
 
-  it("enforces ownerSecret and prevents a second observer tab from resetting auth", async () => {
+  it("locks additional tabs by default, unlocks via Owner Token, and supports opt-in observers", async () => {
     const endpoint = "ownercheck1234";
 
     // Tab 1 (Owner) connects
@@ -73,9 +73,10 @@ describe("Node standalone server integration", () => {
     const firstMsg = tab1.messages[0];
     assert.equal(firstMsg.type, "connected");
     assert.equal(firstMsg.isOwner, true);
+    assert.equal(firstMsg.locked, false);
     assert.ok(firstMsg.ownerSecret);
 
-    // Owner configures Bearer auth
+    // Owner configures Bearer auth (allowObservers stays false)
     tab1.ws.send(
       JSON.stringify({
         type: "config",
@@ -89,21 +90,67 @@ describe("Node standalone server integration", () => {
             headers: [{ key: "Set-Cookie", value: "evil=1" }],
             delayMs: 0,
           },
+          allowObservers: false,
         },
       })
     );
     await new Promise((r) => setTimeout(r, 80));
 
-    // Tab 2 (Observer) connects — should receive current config (redacted), NOT reset auth
+    // Tab 2 connects without token -> MUST be locked (no config, no webhooks!)
     const tab2 = await connectWs(`${wsBaseUrl}/ws/${endpoint}`);
     const tab2Init = tab2.messages[0];
     assert.equal(tab2Init.type, "connected");
     assert.equal(tab2Init.isOwner, false);
-    assert.equal(tab2Init.config.auth.type, "bearer");
-    assert.equal(tab2Init.config.auth.token, "");
-    assert.equal(tab2Init.config.auth.hasCredentials, true);
+    assert.equal(tab2Init.locked, true);
+    assert.equal(tab2Init.config, undefined);
 
-    // Observer tries to disable auth -> must be rejected with FORBIDDEN
+    // Locked tab tries wrong token -> owner_denied
+    tab2.ws.send(JSON.stringify({ type: "claim_owner", ownerSecret: "wrong" }));
+    await new Promise((r) => setTimeout(r, 60));
+    assert.ok(tab2.messages.some((m) => m.type === "owner_denied"));
+
+    // Send a webhook -> Tab 1 receives it, locked Tab 2 MUST NOT receive it!
+    const res201 = await fetch(`${baseUrl}/h/${endpoint}`, {
+      method: "POST",
+      headers: { Authorization: "Bearer topsecret" },
+      body: '{"secret":"payload"}',
+    });
+    assert.equal(res201.status, 201);
+    assert.equal(res201.headers.get("set-cookie"), null);
+    assert.equal(res201.headers.get("content-security-policy"), "sandbox");
+    assert.equal(res201.headers.get("x-zerohook-listeners"), "1");
+    await new Promise((r) => setTimeout(r, 80));
+
+    assert.equal(tab1.messages.filter((m) => m.type === "webhook").length, 1);
+    assert.equal(tab2.messages.filter((m) => m.type === "webhook").length, 0);
+
+    // Owner enables allowObservers -> Tab 2 unlocks as read-only observer with redacted config
+    tab1.ws.send(
+      JSON.stringify({
+        type: "config",
+        ownerSecret: firstMsg.ownerSecret,
+        config: {
+          auth: { type: "bearer", username: "", password: "", token: "topsecret" },
+          response: {
+            statusCode: 201,
+            contentType: "application/json",
+            body: '{"ok":true}',
+            headers: [],
+            delayMs: 0,
+          },
+          allowObservers: true,
+        },
+      })
+    );
+    await new Promise((r) => setTimeout(r, 80));
+
+    const updated = tab2.messages.find((m) => m.type === "config_updated");
+    assert.ok(updated && updated.type === "config_updated");
+    assert.equal(updated.config.auth.type, "bearer");
+    assert.equal(updated.config.auth.token, "");
+    assert.equal(updated.config.auth.hasCredentials, true);
+
+    // Observer still cannot modify settings -> FORBIDDEN
     tab2.ws.send(
       JSON.stringify({
         type: "config",
@@ -116,6 +163,7 @@ describe("Node standalone server integration", () => {
             headers: [],
             delayMs: 0,
           },
+          allowObservers: true,
         },
       })
     );
@@ -124,18 +172,16 @@ describe("Node standalone server integration", () => {
       tab2.messages.some((m) => m.type === "error" && m.code === "FORBIDDEN")
     );
 
-    // Verify Bearer auth is STILL active and Set-Cookie was stripped
+    // Verify Bearer auth is STILL active
     const res401 = await fetch(`${baseUrl}/h/${endpoint}`, { method: "POST" });
     assert.equal(res401.status, 401);
 
-    const res201 = await fetch(`${baseUrl}/h/${endpoint}`, {
-      method: "POST",
-      headers: { Authorization: "Bearer topsecret" },
-    });
-    assert.equal(res201.status, 201);
-    assert.equal(res201.headers.get("set-cookie"), null);
-    assert.equal(res201.headers.get("content-security-policy"), "sandbox");
-    assert.equal(res201.headers.get("x-zerohook-listeners"), "2");
+    // Tab 2 unlocks as owner using valid ownerSecret
+    tab2.ws.send(
+      JSON.stringify({ type: "claim_owner", ownerSecret: firstMsg.ownerSecret })
+    );
+    await new Promise((r) => setTimeout(r, 60));
+    assert.ok(tab2.messages.some((m) => m.type === "owner_granted"));
 
     tab1.ws.close();
     tab2.ws.close();

@@ -128,6 +128,20 @@ const translations = {
       "Enter or generate a token to activate Bearer authentication (an empty token leaves the endpoint public).",
     emptyBasicWarning:
       "Enter a username or password to activate Basic Auth (empty credentials leave the endpoint public).",
+    lockedTitle: "This endpoint is already in use",
+    lockedDescription:
+      "For privacy, active endpoints are private by default. Enter the Owner Token to unlock this session, or generate a fresh endpoint ID.",
+    ownerTokenPlaceholder: "Paste Owner Token...",
+    unlockBtn: "Unlock endpoint",
+    invalidOwnerToken: "Invalid Owner Token. Please check and try again.",
+    generateNewEndpoint: "Generate new endpoint",
+    sessionAccessTitle: "Session Access (Private by Default)",
+    ownerTokenLabel: "Owner Token",
+    ownerTokenHelp:
+      "Use this token to open the same active endpoint in another browser or device. Never stored on disk.",
+    allowObserversTitle: "Allow read-only observers",
+    allowObserversDesc:
+      "When enabled, anyone with the URL hash can view incoming webhooks in real time without seeing credentials or changing settings.",
   },
   "pt-BR": {
     zeroStorageBadge: "0% Storage",
@@ -254,6 +268,20 @@ const translations = {
       "Informe ou gere um token para ativar a autenticação Bearer (token vazio mantém o endpoint público).",
     emptyBasicWarning:
       "Informe usuário ou senha para ativar Basic Auth (credenciais vazias mantêm o endpoint público).",
+    lockedTitle: "Este endpoint já está em uso",
+    lockedDescription:
+      "Por privacidade, endpoints ativos são privados por padrão. Informe o Owner Token para desbloquear esta sessão ou gere um novo endpoint.",
+    ownerTokenPlaceholder: "Cole o Owner Token...",
+    unlockBtn: "Desbloquear",
+    invalidOwnerToken: "Owner Token inválido. Verifique e tente novamente.",
+    generateNewEndpoint: "Gerar novo endpoint",
+    sessionAccessTitle: "Acesso à Sessão (Privado por Padrão)",
+    ownerTokenLabel: "Owner Token",
+    ownerTokenHelp:
+      "Use este token para abrir o mesmo endpoint ativo em outro navegador ou dispositivo. Nunca é gravado em disco.",
+    allowObserversTitle: "Permitir observadores (somente leitura)",
+    allowObserversDesc:
+      "Quando ativado, quem abrir a URL com o ID poderá ver os webhooks recebidos em tempo real, sem ver credenciais nem alterar configurações.",
   },
 } as const;
 
