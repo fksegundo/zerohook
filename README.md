@@ -104,6 +104,8 @@ npm run deploy:cloudflare
 
 ### AI Agent & CLI Integration (Zero-Storage Streaming API)
 
+![ZeroHook AI Agent & CLI Integration](./docs/screenshots/ai-agent.png)
+
 Any AI agent or CI script can listen for webhooks and validate payloads in real time without storing anything on the server:
 
 ```bash

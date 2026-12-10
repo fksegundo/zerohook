@@ -104,6 +104,8 @@ npm run deploy:cloudflare
 
 ### Integração com Agentes de IA & CLI (API de Streaming Zero-Storage)
 
+![Integração AI Agent & CLI do ZeroHook](./screenshots/ai-agent.png)
+
 Qualquer agente de IA ou script de teste pode escutar e validar webhooks em tempo real sem gravar nada no servidor:
 
 ```bash
