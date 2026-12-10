@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  Bot,
   Check,
   Copy,
   Eye,
@@ -20,6 +21,8 @@ import { generateRandomToken } from "../utils/format";
 interface ConfigModalProps {
   open: boolean;
   onClose: () => void;
+  endpointId: string;
+  webhookUrl: string;
   isOwner: boolean;
   ownerSecret: string | null;
   config: EndpointConfig;
@@ -41,6 +44,8 @@ const CONTENT_TYPE_PRESETS = [
 export function ConfigModal({
   open,
   onClose,
+  endpointId,
+  webhookUrl,
   isOwner,
   ownerSecret,
   config,
@@ -51,12 +56,34 @@ export function ConfigModal({
   onChangeAutoForward,
 }: ConfigModalProps) {
   const { t } = useI18n();
-  const [tab, setTab] = useState<"response" | "auth" | "forward">("response");
+  const [tab, setTab] = useState<"response" | "auth" | "forward" | "ai">("response");
   const [showSecret, setShowSecret] = useState(false);
   const [showOwnerToken, setShowOwnerToken] = useState(false);
   const [copiedOwner, setCopiedOwner] = useState(false);
+  const [copiedAiKey, setCopiedAiKey] = useState<string | null>(null);
 
   if (!open) return null;
+
+  const origin =
+    typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
+  const tokenDisplay = ownerSecret || "<OWNER_TOKEN>";
+  const streamCurl = `curl -sN "${origin}/api/stream/${endpointId}?limit=1&timeout=30&format=jsonl" \\\n  -H "Authorization: Bearer ${tokenDisplay}"`;
+  const configCurl = `curl -s -X PUT "${origin}/api/config/${endpointId}" \\\n  -H "Authorization: Bearer ${tokenDisplay}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"response":{"statusCode":500,"contentType":"application/json","body":"{\\"error\\":\\"simulated\\"}"}}'`;
+  const aiAgentPrompt = `Use this ZeroHook endpoint to test and validate webhooks in real time (zero server storage):
+- Webhook URL to send requests to: ${webhookUrl}
+- Start listening for the next webhook before triggering the action:
+  ${streamCurl.replace(/\n/g, " ")}
+- Validate the received JSON payload, headers, and status from stdout.`;
+
+  const copyAiText = async (text: string, key: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedAiKey(key);
+      setTimeout(() => setCopiedAiKey(null), 1600);
+    } catch {
+      // Ignore
+    }
+  };
 
   const updateResponse = (
     partial: Partial<EndpointConfig["response"]>
@@ -161,6 +188,17 @@ export function ConfigModal({
             {autoForward && (
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
             )}
+          </button>
+          <button
+            onClick={() => setTab("ai")}
+            className={`flex items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-medium transition ${
+              tab === "ai"
+                ? "border-emerald-400 text-emerald-300"
+                : "border-transparent text-zinc-400 hover:text-zinc-200"
+            }`}
+          >
+            <Bot className="h-3.5 w-3.5" />
+            {t.configTabAi}
           </button>
         </div>
 
@@ -620,6 +658,95 @@ export function ConfigModal({
                 <code className="text-amber-100">localhost</code>{" "}
                 {t.corsTipMiddle} (<code>Access-Control-Allow-Origin: *</code>)
                 {t.corsTipAfter} <strong>{t.copyCurl}</strong> {t.corsTipEnd}
+              </div>
+            </div>
+          )}
+
+          {tab === "ai" && (
+            <div className="space-y-4">
+              <p className="text-xs leading-relaxed text-zinc-400">
+                {t.aiTabIntro}
+              </p>
+
+              {!isOwner && (
+                <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3.5 py-2.5 text-xs text-sky-200">
+                  {t.aiOwnerOnlyHint}
+                </div>
+              )}
+
+              {/* 1. Wait for webhook */}
+              <div className="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950/70">
+                <div className="flex items-center justify-between border-b border-zinc-800 px-3 py-2">
+                  <span className="text-xs font-medium text-zinc-300">
+                    {t.aiWaitTitle}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => copyAiText(streamCurl, "stream")}
+                    className="inline-flex items-center gap-1 rounded bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-200 hover:bg-zinc-700"
+                  >
+                    {copiedAiKey === "stream" ? (
+                      <Check className="h-3 w-3 text-emerald-400" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    {copiedAiKey === "stream" ? t.copied : t.copy}
+                  </button>
+                </div>
+                <pre className="overflow-x-auto p-3 font-mono text-[11px] leading-relaxed text-emerald-300">
+                  {streamCurl}
+                </pre>
+                <p className="border-t border-zinc-800/70 px-3 py-2 text-[11px] text-zinc-500">
+                  {t.aiWaitHint}
+                </p>
+              </div>
+
+              {/* 2. Update response config via API */}
+              <div className="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950/70">
+                <div className="flex items-center justify-between border-b border-zinc-800 px-3 py-2">
+                  <span className="text-xs font-medium text-zinc-300">
+                    {t.aiConfigTitle}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => copyAiText(configCurl, "config")}
+                    className="inline-flex items-center gap-1 rounded bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-200 hover:bg-zinc-700"
+                  >
+                    {copiedAiKey === "config" ? (
+                      <Check className="h-3 w-3 text-emerald-400" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    {copiedAiKey === "config" ? t.copied : t.copy}
+                  </button>
+                </div>
+                <pre className="overflow-x-auto p-3 font-mono text-[11px] leading-relaxed text-sky-300">
+                  {configCurl}
+                </pre>
+              </div>
+
+              {/* 3. Copyable AI Agent prompt */}
+              <div className="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950/70">
+                <div className="flex items-center justify-between border-b border-zinc-800 px-3 py-2">
+                  <span className="text-xs font-medium text-zinc-300">
+                    {t.aiPromptTitle}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => copyAiText(aiAgentPrompt, "prompt")}
+                    className="inline-flex items-center gap-1 rounded bg-emerald-500 px-2 py-0.5 text-[11px] font-semibold text-zinc-950 hover:bg-emerald-400"
+                  >
+                    {copiedAiKey === "prompt" ? (
+                      <Check className="h-3 w-3" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    {copiedAiKey === "prompt" ? t.copied : t.aiCopyPrompt}
+                  </button>
+                </div>
+                <pre className="overflow-x-auto p-3 font-mono text-[11px] leading-relaxed text-zinc-300 whitespace-pre-wrap">
+                  {aiAgentPrompt}
+                </pre>
               </div>
             </div>
           )}

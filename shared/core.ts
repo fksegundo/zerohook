@@ -412,3 +412,69 @@ export async function readWebStreamWithLimit(
     tooLarge: false,
   };
 }
+
+export type StreamFormat = "sse" | "jsonl";
+
+export interface StreamOptions {
+  format: StreamFormat;
+  limit: number | null;
+  timeoutSec: number;
+}
+
+export function extractOwnerToken(
+  authHeader: string | null | undefined,
+  ownerHeader: string | null | undefined
+): string | null {
+  if (ownerHeader && ownerHeader.trim().length > 0) {
+    return ownerHeader.trim();
+  }
+  if (authHeader && authHeader.startsWith("Bearer ")) {
+    const token = authHeader.slice(7).trim();
+    if (token.length > 0) return token;
+  }
+  return null;
+}
+
+export function parseStreamOptions(
+  url: URL,
+  acceptHeader?: string | null
+): StreamOptions {
+  const formatParam = url.searchParams.get("format")?.toLowerCase();
+  const format: StreamFormat =
+    formatParam === "jsonl" ||
+    formatParam === "ndjson" ||
+    (!formatParam && acceptHeader?.includes("application/x-ndjson"))
+      ? "jsonl"
+      : "sse";
+
+  const rawLimit = url.searchParams.get("limit");
+  let limit: number | null = null;
+  if (rawLimit !== null && rawLimit.trim() !== "") {
+    const parsed = Number(rawLimit);
+    if (Number.isInteger(parsed) && parsed >= 1) {
+      limit = Math.min(parsed, 100);
+    }
+  }
+
+  const rawTimeout = url.searchParams.get("timeout");
+  let timeoutSec = limit !== null ? 30 : 60;
+  if (rawTimeout !== null && rawTimeout.trim() !== "") {
+    const parsed = Number(rawTimeout);
+    if (Number.isFinite(parsed) && parsed >= 1) {
+      timeoutSec = Math.min(Math.round(parsed), 60);
+    }
+  }
+
+  return { format, limit, timeoutSec };
+}
+
+export function formatStreamEvent(
+  format: StreamFormat,
+  eventName: string,
+  payload: Record<string, unknown>
+): string {
+  if (format === "jsonl") {
+    return JSON.stringify({ event: eventName, ...payload }) + "\n";
+  }
+  return `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+}

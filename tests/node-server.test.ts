@@ -195,4 +195,69 @@ describe("Node standalone server integration", () => {
     });
     assert.equal(res.status, 413);
   });
+
+  it("supports AI Agent /api/stream (JSONL + limit=1) and PUT /api/config with Owner Token", async () => {
+    const endpoint = "agentstream123";
+
+    // Tab 1 (Owner) opens the endpoint
+    const tab1 = await connectWs(`${wsBaseUrl}/ws/${endpoint}`);
+    const connected = tab1.messages[0];
+    assert.equal(connected.type, "connected");
+    assert.ok(connected.ownerSecret);
+
+    // Without Owner Token, /api/stream must return 401
+    const unauthStream = await fetch(
+      `${baseUrl}/api/stream/${endpoint}?limit=1&timeout=5&format=jsonl`
+    );
+    assert.equal(unauthStream.status, 401);
+
+    // Agent updates config via PUT /api/config/:id using Owner Token
+    const cfgRes = await fetch(`${baseUrl}/api/config/${endpoint}`, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${connected.ownerSecret}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        response: {
+          statusCode: 202,
+          contentType: "application/json",
+          body: '{"agent":true}',
+          headers: [],
+          delayMs: 0,
+        },
+      }),
+    });
+    assert.equal(cfgRes.status, 200);
+
+    // Agent opens /api/stream/:id?limit=1&timeout=5&format=jsonl with Owner Token
+    const streamPromise = fetch(
+      `${baseUrl}/api/stream/${endpoint}?limit=1&timeout=5&format=jsonl`,
+      {
+        headers: { Authorization: `Bearer ${connected.ownerSecret}` },
+      }
+    ).then((r) => r.text());
+
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Trigger a webhook
+    const hookRes = await fetch(`${baseUrl}/h/${endpoint}/ai-test`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ check: "passed" }),
+    });
+    assert.equal(hookRes.status, 202);
+    assert.equal(await hookRes.text(), '{"agent":true}');
+
+    // Stream should have received "ready" + "webhook" and closed automatically!
+    const streamText = await streamPromise;
+    const lines = streamText.trim().split("\n").map((l) => JSON.parse(l));
+    assert.equal(lines.length, 2);
+    assert.equal(lines[0].event, "ready");
+    assert.equal(lines[1].event, "webhook");
+    assert.equal(lines[1].payload.path, "/ai-test");
+    assert.equal(lines[1].payload.body, '{"check":"passed"}');
+
+    tab1.ws.close();
+  });
 });

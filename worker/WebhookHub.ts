@@ -1,18 +1,23 @@
 import {
   buildWebhookOutcome,
   createDefaultConfig,
+  extractOwnerToken,
+  formatStreamEvent,
   MAX_SOCKETS_PER_ENDPOINT,
+  parseStreamOptions,
   readWebStreamWithLimit,
   redactConfigForObserver,
   sanitizeConfig,
   timingSafeEqual,
   WEBHOOK_CORS_HEADERS,
   WEBHOOK_SANDBOX_HEADERS,
+  type StreamFormat,
 } from "../shared/core";
 import type {
   ClientToServerMessage,
   EndpointConfig,
   ServerToClientMessage,
+  WebhookEvent,
 } from "../shared/types";
 
 interface SocketAttachment {
@@ -22,15 +27,36 @@ interface SocketAttachment {
   config: EndpointConfig;
 }
 
+interface StreamListener {
+  format: StreamFormat;
+  limit: number | null;
+  received: number;
+  isOwner: boolean;
+  write: (chunk: string) => void;
+  close: () => void;
+}
+
+const API_HEADERS: Record<string, string> = {
+  "Cache-Control": "no-store",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+};
+
 /**
  * Zero-storage Durable Object using the WebSocket Hibernation API.
  * - Never writes to ctx.storage or any database.
  * - Idle WebSockets hibernate at zero GB-s duration cost.
  * - Private by default: additional tabs on an active endpoint are locked
  *   until they present ownerSecret or the owner enables allowObservers.
+ * - Also supports ephemeral HTTP streaming (/api/stream/:id) and
+ *   owner-authenticated config updates (/api/config/:id) for AI agents & CLIs.
  */
 export class WebhookHub implements DurableObject {
   private ctx: DurableObjectState;
+  private streamListeners = new Set<StreamListener>();
+  // Used only while stream listeners are active with 0 WebSockets open
+  private streamOnlySecret: string | null = null;
+  private streamOnlyConfig: EndpointConfig | null = null;
 
   constructor(ctx: DurableObjectState, _env: Env) {
     this.ctx = ctx;
@@ -47,6 +73,26 @@ export class WebhookHub implements DurableObject {
         return new Response("Expected WebSocket upgrade", { status: 426 });
       }
       return this.handleWebSocketUpgrade();
+    }
+
+    if (url.pathname.startsWith("/api/stream/")) {
+      if (request.method !== "GET") {
+        return Response.json(
+          { error: "Method Not Allowed" },
+          { status: 405, headers: API_HEADERS }
+        );
+      }
+      return this.handleApiStream(request, url);
+    }
+
+    if (url.pathname.startsWith("/api/config/")) {
+      if (request.method !== "PUT") {
+        return Response.json(
+          { error: "Method Not Allowed" },
+          { status: 405, headers: API_HEADERS }
+        );
+      }
+      return this.handleApiConfig(request);
     }
 
     return this.handleWebhookRequest(request, url);
@@ -76,7 +122,67 @@ export class WebhookHub implements DurableObject {
       }
     }
 
+    if (!ownerSecret && this.streamListeners.size > 0 && this.streamOnlySecret) {
+      ownerSecret = this.streamOnlySecret;
+      config = this.streamOnlyConfig ?? createDefaultConfig();
+    }
+
     return { sockets, activeSockets, ownerSecret, config };
+  }
+
+  private applyConfigUpdate(
+    nextConfig: EndpointConfig,
+    ownerSecret: string,
+    sockets: WebSocket[],
+    originWs?: WebSocket
+  ): void {
+    const redacted = redactConfigForObserver(nextConfig);
+    let listenerCountChanged = false;
+
+    if (this.streamListeners.size > 0) {
+      this.streamOnlySecret = ownerSecret;
+      this.streamOnlyConfig = nextConfig;
+      if (!nextConfig.allowObservers) {
+        for (const sl of Array.from(this.streamListeners)) {
+          if (!sl.isOwner) {
+            sl.close();
+            listenerCountChanged = true;
+          }
+        }
+      }
+    }
+
+    for (const peer of sockets) {
+      const peerAtt = peer.deserializeAttachment() as SocketAttachment | null;
+      const peerIsOwner = Boolean(peerAtt?.isOwner || peer === originWs);
+      const prevLocked = Boolean(peerAtt?.locked);
+      const nextLocked = !peerIsOwner && !nextConfig.allowObservers;
+      if (prevLocked !== nextLocked) listenerCountChanged = true;
+
+      peer.serializeAttachment({
+        isOwner: peerIsOwner,
+        locked: nextLocked,
+        ownerSecret,
+        config: nextConfig,
+      } satisfies SocketAttachment);
+
+      if (peer === originWs) {
+        this.send(peer, { type: "config_ack" });
+      } else if (nextLocked) {
+        if (!prevLocked) {
+          this.send(peer, { type: "locked" });
+        }
+      } else {
+        this.send(peer, {
+          type: "config_updated",
+          config: peerIsOwner ? nextConfig : redacted,
+        });
+      }
+    }
+
+    if (listenerCountChanged) {
+      this.broadcastActiveListenerCount();
+    }
   }
 
   private handleWebSocketUpgrade(): Response {
@@ -87,7 +193,7 @@ export class WebhookHub implements DurableObject {
       config: existingConfig,
     } = this.getSessionState();
 
-    if (sockets.length >= MAX_SOCKETS_PER_ENDPOINT) {
+    if (sockets.length + this.streamListeners.size >= MAX_SOCKETS_PER_ENDPOINT) {
       return new Response("Too many listeners on this endpoint", {
         status: 429,
       });
@@ -109,7 +215,8 @@ export class WebhookHub implements DurableObject {
       config,
     } satisfies SocketAttachment);
 
-    const totalActive = activeSockets.length + (locked ? 0 : 1);
+    const totalActive =
+      activeSockets.length + this.streamListeners.size + (locked ? 0 : 1);
 
     if (locked) {
       this.send(server, {
@@ -134,6 +241,168 @@ export class WebhookHub implements DurableObject {
     }
 
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private handleApiStream(request: Request, url: URL): Response {
+    const {
+      sockets,
+      activeSockets,
+      ownerSecret: existingSecret,
+      config: existingConfig,
+    } = this.getSessionState();
+
+    if (sockets.length + this.streamListeners.size >= MAX_SOCKETS_PER_ENDPOINT) {
+      return Response.json(
+        { error: "Too many listeners on this endpoint" },
+        { status: 429, headers: API_HEADERS }
+      );
+    }
+
+    const providedToken = extractOwnerToken(
+      request.headers.get("authorization"),
+      request.headers.get("x-zerohook-owner")
+    );
+
+    let isOwner = false;
+    let ownerSecret: string;
+
+    if (existingSecret === null) {
+      // Ephemeral agent-initiated session
+      isOwner = true;
+      ownerSecret = crypto.randomUUID();
+      this.streamOnlySecret = ownerSecret;
+      this.streamOnlyConfig = createDefaultConfig();
+    } else {
+      const tokenValid =
+        providedToken !== null && timingSafeEqual(providedToken, existingSecret);
+      if (tokenValid) {
+        isOwner = true;
+      } else if (!existingConfig.allowObservers) {
+        return Response.json(
+          {
+            error:
+              "Unauthorized. Provide the endpoint Owner Token via 'Authorization: Bearer <token>' or 'X-ZeroHook-Owner: <token>'.",
+          },
+          { status: 401, headers: API_HEADERS }
+        );
+      }
+      ownerSecret = existingSecret;
+    }
+
+    const opts = parseStreamOptions(url, request.headers.get("accept"));
+    const id = url.pathname.slice(12).split("/")[0];
+    const encoder = new TextEncoder();
+    const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+    const writer = writable.getWriter();
+
+    let closed = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      if (timer) clearTimeout(timer);
+      this.streamListeners.delete(listener);
+      if (this.streamListeners.size === 0 && this.ctx.getWebSockets().length === 0) {
+        this.streamOnlySecret = null;
+        this.streamOnlyConfig = null;
+      }
+      this.broadcastActiveListenerCount();
+      writer.close().catch(() => {});
+    };
+
+    const listener: StreamListener = {
+      format: opts.format,
+      limit: opts.limit,
+      received: 0,
+      isOwner,
+      write: (chunk: string) => {
+        if (closed) return;
+        writer.write(encoder.encode(chunk)).catch(() => cleanup());
+      },
+      close: cleanup,
+    };
+
+    this.streamListeners.add(listener);
+    const totalActive = activeSockets.length + this.streamListeners.size;
+
+    // Emit initial ready event
+    listener.write(
+      formatStreamEvent(opts.format, "ready", {
+        endpointId: id,
+        webhookUrl: `${url.origin}/h/${id}`,
+        isOwner,
+        ...(existingSecret === null ? { ownerSecret } : {}),
+        listeners: totalActive,
+        limit: opts.limit,
+        timeoutSec: opts.timeoutSec,
+      })
+    );
+
+    for (const ws of activeSockets) {
+      this.send(ws, { type: "listeners", listeners: totalActive });
+    }
+
+    timer = setTimeout(() => {
+      listener.write(
+        formatStreamEvent(opts.format, "timeout", {
+          received: listener.received,
+        })
+      );
+      cleanup();
+    }, opts.timeoutSec * 1000);
+
+    request.signal.addEventListener("abort", cleanup);
+
+    return new Response(readable, {
+      status: 200,
+      headers: {
+        ...API_HEADERS,
+        "Content-Type":
+          opts.format === "jsonl"
+            ? "application/x-ndjson; charset=utf-8"
+            : "text/event-stream; charset=utf-8",
+      },
+    });
+  }
+
+  private async handleApiConfig(request: Request): Promise<Response> {
+    const { sockets, ownerSecret } = this.getSessionState();
+    if (!ownerSecret) {
+      return Response.json(
+        { error: "No active session on this endpoint" },
+        { status: 404, headers: API_HEADERS }
+      );
+    }
+
+    const providedToken = extractOwnerToken(
+      request.headers.get("authorization"),
+      request.headers.get("x-zerohook-owner")
+    );
+    if (!providedToken || !timingSafeEqual(providedToken, ownerSecret)) {
+      return Response.json(
+        { error: "Unauthorized" },
+        { status: 401, headers: API_HEADERS }
+      );
+    }
+
+    let rawBody: Partial<EndpointConfig>;
+    try {
+      rawBody = (await request.json()) as Partial<EndpointConfig>;
+    } catch {
+      return Response.json(
+        { error: "Invalid JSON body" },
+        { status: 400, headers: API_HEADERS }
+      );
+    }
+
+    const nextConfig = sanitizeConfig(rawBody);
+    this.applyConfigUpdate(nextConfig, ownerSecret, sockets);
+
+    return Response.json(
+      { ok: true, config: nextConfig },
+      { status: 200, headers: API_HEADERS }
+    );
   }
 
   webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
@@ -195,40 +464,7 @@ export class WebhookHub implements DurableObject {
       }
 
       const nextConfig = sanitizeConfig(msg.config);
-      const redacted = redactConfigForObserver(nextConfig);
-      let listenerCountChanged = false;
-
-      for (const peer of sockets) {
-        const peerAtt = peer.deserializeAttachment() as SocketAttachment | null;
-        const peerIsOwner = Boolean(peerAtt?.isOwner || peer === ws);
-        const prevLocked = Boolean(peerAtt?.locked);
-        const nextLocked = !peerIsOwner && !nextConfig.allowObservers;
-        if (prevLocked !== nextLocked) listenerCountChanged = true;
-
-        peer.serializeAttachment({
-          isOwner: peerIsOwner,
-          locked: nextLocked,
-          ownerSecret,
-          config: nextConfig,
-        } satisfies SocketAttachment);
-
-        if (peer === ws) {
-          this.send(peer, { type: "config_ack" });
-        } else if (nextLocked) {
-          if (!prevLocked) {
-            this.send(peer, { type: "locked" });
-          }
-        } else {
-          this.send(peer, {
-            type: "config_updated",
-            config: peerIsOwner ? nextConfig : redacted,
-          });
-        }
-      }
-
-      if (listenerCountChanged) {
-        this.broadcastActiveListenerCount();
-      }
+      this.applyConfigUpdate(nextConfig, ownerSecret, sockets, ws);
     }
   }
 
@@ -241,15 +477,24 @@ export class WebhookHub implements DurableObject {
   }
 
   private broadcastActiveListenerCount(excludeWs?: WebSocket): void {
-    const remaining = this.ctx
-      .getWebSockets()
-      .filter((s) => {
-        if (s === excludeWs) return false;
-        const att = s.deserializeAttachment() as SocketAttachment | null;
-        return Boolean(att && !att.locked);
-      });
-    for (const s of remaining) {
-      this.send(s, { type: "listeners", listeners: remaining.length });
+    const remainingWs = this.ctx.getWebSockets().filter((s) => {
+      if (s === excludeWs) return false;
+      const att = s.deserializeAttachment() as SocketAttachment | null;
+      return Boolean(att && !att.locked);
+    });
+    const total = remainingWs.length + this.streamListeners.size;
+    for (const s of remainingWs) {
+      this.send(s, { type: "listeners", listeners: total });
+    }
+  }
+
+  private deliverToStreamListeners(event: WebhookEvent): void {
+    for (const sl of Array.from(this.streamListeners)) {
+      sl.received += 1;
+      sl.write(formatStreamEvent(sl.format, "webhook", { payload: event }));
+      if (sl.limit !== null && sl.received >= sl.limit) {
+        sl.close();
+      }
     }
   }
 
@@ -294,6 +539,7 @@ export class WebhookHub implements DurableObject {
       "127.0.0.1";
 
     const { activeSockets, config } = this.getSessionState();
+    const totalActive = activeSockets.length + this.streamListeners.size;
 
     const outcome = buildWebhookOutcome({
       method: request.method,
@@ -307,13 +553,14 @@ export class WebhookHub implements DurableObject {
       clientIp,
       country: cf?.country ?? null,
       config,
-      activeListeners: activeSockets.length,
+      activeListeners: totalActive,
     });
 
-    // Relay ONLY to unlocked (authorized) sockets — never to locked tabs
+    // Relay ONLY to unlocked WebSockets and authorized stream listeners
     for (const ws of activeSockets) {
       this.send(ws, { type: "webhook", payload: outcome.event });
     }
+    this.deliverToStreamListeners(outcome.event);
 
     if (outcome.delayMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, outcome.delayMs));

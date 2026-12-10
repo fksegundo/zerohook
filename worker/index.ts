@@ -17,6 +17,22 @@ export default {
       return stub.fetch(request);
     }
 
+    // AI Agent / CLI streaming & config API: /api/stream/:id and /api/config/:id
+    if (
+      url.pathname.startsWith("/api/stream/") ||
+      url.pathname.startsWith("/api/config/")
+    ) {
+      const id = url.pathname.slice(12).split("/")[0];
+      if (!id || !ENDPOINT_ID_REGEX.test(id)) {
+        return Response.json(
+          { error: "Invalid endpoint ID" },
+          { status: 400 }
+        );
+      }
+      const stub = env.WEBHOOK_HUB.get(env.WEBHOOK_HUB.idFromName(id));
+      return stub.fetch(request);
+    }
+
     // Webhook ingestion endpoint: /h/:id or /h/:id/*
     if (url.pathname.startsWith("/h/")) {
       const id = url.pathname.slice(3).split("/")[0];

@@ -8,15 +8,19 @@ import {
   buildWebhookOutcome,
   createDefaultConfig,
   ENDPOINT_ID_REGEX,
+  extractOwnerToken,
+  formatStreamEvent,
   MAX_BODY_BYTES,
   MAX_HARD_BODY_BYTES,
   MAX_SOCKETS_PER_ENDPOINT,
+  parseStreamOptions,
   redactConfigForObserver,
   sanitizeConfig,
   timingSafeEqual,
   UI_SECURITY_HEADERS,
   WEBHOOK_CORS_HEADERS,
   WEBHOOK_SANDBOX_HEADERS,
+  type StreamFormat,
 } from "../shared/core.ts";
 import type {
   ClientToServerMessage,
@@ -45,11 +49,27 @@ interface TrackedSocket {
   isAlive: boolean;
 }
 
+interface StreamListener {
+  format: StreamFormat;
+  limit: number | null;
+  received: number;
+  isOwner: boolean;
+  write: (chunk: string) => void;
+  close: () => void;
+}
+
 interface Hub {
   ownerSecret: string;
   config: EndpointConfig;
   sockets: Set<TrackedSocket>;
+  streams: Set<StreamListener>;
 }
+
+const API_HEADERS: Record<string, string> = {
+  "Cache-Control": "no-store",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+};
 
 export interface ZeroHookServerOptions {
   distClientDir?: string;
@@ -212,6 +232,68 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
   const hubs = new Map<string, Hub>();
   const rateLimiter = new SlidingWindowRateLimiter(rateLimitRpm);
 
+  function countActiveListeners(hub: Hub): number {
+    let count = hub.streams.size;
+    for (const p of hub.sockets) {
+      if (!p.locked) count += 1;
+    }
+    return count;
+  }
+
+  function broadcastActiveCount(hub: Hub): void {
+    const total = countActiveListeners(hub);
+    for (const p of hub.sockets) {
+      if (!p.locked) {
+        sendJson(p.ws, { type: "listeners", listeners: total });
+      }
+    }
+  }
+
+  function cleanupHubIfEmpty(id: string, hub: Hub): void {
+    if (hub.sockets.size === 0 && hub.streams.size === 0) {
+      hubs.delete(id);
+    }
+  }
+
+  function applyHubConfig(
+    hub: Hub,
+    nextConfig: EndpointConfig,
+    originPeer?: TrackedSocket
+  ): void {
+    hub.config = nextConfig;
+    const redacted = redactConfigForObserver(nextConfig);
+    let countChanged = false;
+
+    if (!nextConfig.allowObservers) {
+      for (const sl of Array.from(hub.streams)) {
+        if (!sl.isOwner) {
+          sl.close();
+          countChanged = true;
+        }
+      }
+    }
+
+    for (const other of hub.sockets) {
+      const prevLocked = other.locked;
+      const nextLocked = !other.isOwner && !nextConfig.allowObservers;
+      other.locked = nextLocked;
+      if (prevLocked !== nextLocked) countChanged = true;
+
+      if (other === originPeer) {
+        sendJson(other.ws, { type: "config_ack" });
+      } else if (nextLocked) {
+        if (!prevLocked) sendJson(other.ws, { type: "locked" });
+      } else {
+        sendJson(other.ws, {
+          type: "config_updated",
+          config: other.isOwner ? nextConfig : redacted,
+        });
+      }
+    }
+
+    if (countChanged) broadcastActiveCount(hub);
+  }
+
   function getClientIp(req: http.IncomingMessage): string {
     if (trustProxy) {
       const fwd = req.headers["x-forwarded-for"];
@@ -272,6 +354,208 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
     if (url.pathname === "/healthz") {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+
+    // AI Agent / CLI Streaming API: GET /api/stream/:id
+    if (url.pathname.startsWith("/api/stream/")) {
+      if ((req.method || "GET").toUpperCase() !== "GET") {
+        res.writeHead(405, { ...API_HEADERS, "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Method Not Allowed" }));
+        return;
+      }
+
+      const id = url.pathname.slice(12).split("/")[0];
+      if (!id || !ENDPOINT_ID_REGEX.test(id)) {
+        res.writeHead(400, { ...API_HEADERS, "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Invalid endpoint ID" }));
+        return;
+      }
+
+      let hub = hubs.get(id);
+      const isNewSession = !hub;
+
+      if (isNewSession) {
+        if (hubs.size >= maxEndpoints) {
+          res.writeHead(503, { ...API_HEADERS, "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Too many active endpoints" }));
+          return;
+        }
+        hub = {
+          ownerSecret: crypto.randomUUID(),
+          config: createDefaultConfig(),
+          sockets: new Set(),
+          streams: new Set(),
+        };
+        hubs.set(id, hub);
+      }
+
+      const activeHub = hub!;
+      if (
+        activeHub.sockets.size + activeHub.streams.size >=
+        MAX_SOCKETS_PER_ENDPOINT
+      ) {
+        res.writeHead(429, { ...API_HEADERS, "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Too many listeners on this endpoint" }));
+        return;
+      }
+
+      const authHeader = Array.isArray(req.headers.authorization)
+        ? req.headers.authorization[0]
+        : req.headers.authorization;
+      const ownerHeader = Array.isArray(req.headers["x-zerohook-owner"])
+        ? req.headers["x-zerohook-owner"][0]
+        : req.headers["x-zerohook-owner"];
+      const providedToken = extractOwnerToken(authHeader, ownerHeader);
+
+      let isOwner = isNewSession;
+      if (!isNewSession) {
+        const tokenValid =
+          providedToken !== null &&
+          timingSafeEqual(providedToken, activeHub.ownerSecret);
+        if (tokenValid) {
+          isOwner = true;
+        } else if (!activeHub.config.allowObservers) {
+          res.writeHead(401, {
+            ...API_HEADERS,
+            "Content-Type": "application/json",
+          });
+          res.end(
+            JSON.stringify({
+              error:
+                "Unauthorized. Provide the endpoint Owner Token via 'Authorization: Bearer <token>' or 'X-ZeroHook-Owner: <token>'.",
+            })
+          );
+          return;
+        }
+      }
+
+      const acceptHeader = Array.isArray(req.headers.accept)
+        ? req.headers.accept[0]
+        : req.headers.accept;
+      const opts = parseStreamOptions(url, acceptHeader);
+
+      res.writeHead(200, {
+        ...API_HEADERS,
+        "Content-Type":
+          opts.format === "jsonl"
+            ? "application/x-ndjson; charset=utf-8"
+            : "text/event-stream; charset=utf-8",
+        Connection: "keep-alive",
+      });
+
+      let closed = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+
+      const cleanupStream = () => {
+        if (closed) return;
+        closed = true;
+        if (timer) clearTimeout(timer);
+        activeHub.streams.delete(listener);
+        cleanupHubIfEmpty(id, activeHub);
+        broadcastActiveCount(activeHub);
+        if (!res.writableEnded) res.end();
+      };
+
+      const listener: StreamListener = {
+        format: opts.format,
+        limit: opts.limit,
+        received: 0,
+        isOwner,
+        write: (chunk: string) => {
+          if (closed || res.writableEnded) return;
+          res.write(chunk);
+        },
+        close: cleanupStream,
+      };
+
+      activeHub.streams.add(listener);
+      const totalActive = countActiveListeners(activeHub);
+
+      listener.write(
+        formatStreamEvent(opts.format, "ready", {
+          endpointId: id,
+          webhookUrl: `${url.origin}/h/${id}`,
+          isOwner,
+          ...(isNewSession ? { ownerSecret: activeHub.ownerSecret } : {}),
+          listeners: totalActive,
+          limit: opts.limit,
+          timeoutSec: opts.timeoutSec,
+        })
+      );
+
+      broadcastActiveCount(activeHub);
+
+      timer = setTimeout(() => {
+        listener.write(
+          formatStreamEvent(opts.format, "timeout", {
+            received: listener.received,
+          })
+        );
+        cleanupStream();
+      }, opts.timeoutSec * 1000);
+
+      req.on("close", cleanupStream);
+      return;
+    }
+
+    // AI Agent / CLI Config API: PUT /api/config/:id
+    if (url.pathname.startsWith("/api/config/")) {
+      if ((req.method || "GET").toUpperCase() !== "PUT") {
+        res.writeHead(405, { ...API_HEADERS, "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Method Not Allowed" }));
+        return;
+      }
+
+      const id = url.pathname.slice(12).split("/")[0];
+      if (!id || !ENDPOINT_ID_REGEX.test(id)) {
+        res.writeHead(400, { ...API_HEADERS, "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Invalid endpoint ID" }));
+        return;
+      }
+
+      const hub = hubs.get(id);
+      if (!hub) {
+        res.writeHead(404, { ...API_HEADERS, "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "No active session on this endpoint" }));
+        return;
+      }
+
+      const authHeader = Array.isArray(req.headers.authorization)
+        ? req.headers.authorization[0]
+        : req.headers.authorization;
+      const ownerHeader = Array.isArray(req.headers["x-zerohook-owner"])
+        ? req.headers["x-zerohook-owner"][0]
+        : req.headers["x-zerohook-owner"];
+      const providedToken = extractOwnerToken(authHeader, ownerHeader);
+
+      if (!providedToken || !timingSafeEqual(providedToken, hub.ownerSecret)) {
+        res.writeHead(401, { ...API_HEADERS, "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Unauthorized" }));
+        return;
+      }
+
+      const { body, tooLarge } = await readNodeBodyWithLimit(req, 64 * 1024, 128 * 1024);
+      if (tooLarge) {
+        res.writeHead(413, { ...API_HEADERS, "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Config payload too large" }));
+        return;
+      }
+
+      let rawBody: Partial<EndpointConfig>;
+      try {
+        rawBody = JSON.parse(body) as Partial<EndpointConfig>;
+      } catch {
+        res.writeHead(400, { ...API_HEADERS, "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Invalid JSON body" }));
+        return;
+      }
+
+      const nextConfig = sanitizeConfig(rawBody);
+      applyHubConfig(hub, nextConfig);
+
+      res.writeHead(200, { ...API_HEADERS, "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, config: nextConfig }));
       return;
     }
 
@@ -337,6 +621,7 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
       const activePeers = hub
         ? Array.from(hub.sockets).filter((p) => !p.locked)
         : [];
+      const totalActive = hub ? countActiveListeners(hub) : 0;
 
       const outcome = buildWebhookOutcome({
         method: req.method || "GET",
@@ -350,11 +635,22 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
         clientIp,
         country: null,
         config,
-        activeListeners: activePeers.length,
+        activeListeners: totalActive,
       });
 
       for (const peer of activePeers) {
         sendJson(peer.ws, { type: "webhook", payload: outcome.event });
+      }
+      if (hub) {
+        for (const sl of Array.from(hub.streams)) {
+          sl.received += 1;
+          sl.write(
+            formatStreamEvent(sl.format, "webhook", { payload: outcome.event })
+          );
+          if (sl.limit !== null && sl.received >= sl.limit) {
+            sl.close();
+          }
+        }
       }
 
       if (outcome.delayMs > 0) {
@@ -388,7 +684,7 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
         peer.isAlive = false;
         peer.ws.ping();
       }
-      if (hub.sockets.size === 0) {
+      if (hub.sockets.size === 0 && hub.streams.size === 0) {
         hubs.delete(id);
       }
     }
@@ -430,24 +726,21 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
         ownerSecret: crypto.randomUUID(),
         config: createDefaultConfig(),
         sockets: new Set(),
+        streams: new Set(),
       };
       hubs.set(id, hub);
     }
 
-    if (hub!.sockets.size >= MAX_SOCKETS_PER_ENDPOINT) {
+    if (
+      hub!.sockets.size + hub!.streams.size >=
+      MAX_SOCKETS_PER_ENDPOINT
+    ) {
       socket.write("HTTP/1.1 429 Too Many Requests\r\n\r\n");
       socket.destroy();
       return;
     }
 
     const activeHub = hub!;
-
-    const broadcastActiveCount = () => {
-      const unlocked = Array.from(activeHub.sockets).filter((p) => !p.locked);
-      for (const p of unlocked) {
-        sendJson(p.ws, { type: "listeners", listeners: unlocked.length });
-      }
-    };
 
     wss.handleUpgrade(req, socket, head, (ws) => {
       const locked = !isFirstListener && !activeHub.config.allowObservers;
@@ -463,21 +756,19 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
         peer.isAlive = true;
       });
 
-      const unlockedPeers = Array.from(activeHub.sockets).filter(
-        (p) => !p.locked
-      );
+      const totalActive = countActiveListeners(activeHub);
 
       if (locked) {
         sendJson(ws, {
           type: "connected",
-          listeners: unlockedPeers.length,
+          listeners: totalActive,
           isOwner: false,
           locked: true,
         });
       } else {
         sendJson(ws, {
           type: "connected",
-          listeners: unlockedPeers.length,
+          listeners: totalActive,
           isOwner: isFirstListener,
           locked: false,
           ...(isFirstListener ? { ownerSecret: activeHub.ownerSecret } : {}),
@@ -486,11 +777,11 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
             : redactConfigForObserver(activeHub.config),
         });
 
-        for (const other of unlockedPeers) {
-          if (other !== peer) {
+        for (const other of activeHub.sockets) {
+          if (other !== peer && !other.locked) {
             sendJson(other.ws, {
               type: "listeners",
-              listeners: unlockedPeers.length,
+              listeners: totalActive,
             });
           }
         }
@@ -520,7 +811,7 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
             peer.isOwner = true;
             peer.locked = false;
             sendJson(ws, { type: "owner_granted", config: activeHub.config });
-            if (wasLocked) broadcastActiveCount();
+            if (wasLocked) broadcastActiveCount(activeHub);
           } else {
             sendJson(ws, { type: "owner_denied" });
           }
@@ -543,38 +834,15 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
             return;
           }
 
-          activeHub.config = sanitizeConfig(msg.config);
-          const redacted = redactConfigForObserver(activeHub.config);
-          let countChanged = false;
-
-          for (const other of activeHub.sockets) {
-            const prevLocked = other.locked;
-            const nextLocked = !other.isOwner && !activeHub.config.allowObservers;
-            other.locked = nextLocked;
-            if (prevLocked !== nextLocked) countChanged = true;
-
-            if (other === peer) {
-              sendJson(other.ws, { type: "config_ack" });
-            } else if (nextLocked) {
-              if (!prevLocked) sendJson(other.ws, { type: "locked" });
-            } else {
-              sendJson(other.ws, {
-                type: "config_updated",
-                config: other.isOwner ? activeHub.config : redacted,
-              });
-            }
-          }
-
-          if (countChanged) broadcastActiveCount();
+          applyHubConfig(activeHub, sanitizeConfig(msg.config), peer);
         }
       });
 
       const cleanup = () => {
         activeHub.sockets.delete(peer);
-        if (activeHub.sockets.size === 0) {
-          hubs.delete(id);
-        } else {
-          broadcastActiveCount();
+        cleanupHubIfEmpty(id, activeHub);
+        if (hubs.has(id)) {
+          broadcastActiveCount(activeHub);
         }
       };
 

@@ -22,7 +22,8 @@ Projetado **sem vendor lock-in**: hospede onde preferir com **Docker** ou **Node
 - **Inspeção rica**:
   - Syntax highlight para JSON, XML/HTML e formulários (`application/x-www-form-urlencoded`).
   - Filtros em tempo real por método HTTP (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`) e busca textual em path, headers, query params e body.
-  - Botão **Copiar cURL** e **Exportar JSON** (direto da memória do navegador).
+  - Botão **Copiar cURL** e **Exportar em JSON, JSONL ou CSV** (direto da memória do navegador, com proteção contra formula injection em CSV).
+- **API de Streaming para Agentes de IA & CLI**: permita que agentes de IA (Claude Code, Cursor, Codex, Antigravity) ou testes automatizados aguardem webhooks ao vivo via `GET /api/stream/:id?limit=1&timeout=30&format=jsonl` (ou SSE) e simulem respostas via `PUT /api/config/:id` usando o **Owner Token** — mantendo 100% zero-storage.
 - **Encaminhamento (Replay) & Auto-Forward para `localhost`**: reenvie qualquer webhook capturado direto do navegador para `http://localhost:<porta>` (ou qualquer URL de destino), manualmente ou automaticamente.
 - **Internacionalização (EN / PT-BR)**: detecta automaticamente o idioma do navegador (inglês por padrão) com seletor `EN / PT` no cabeçalho.
 
@@ -100,6 +101,24 @@ Um adaptador opcional para Cloudflare Workers + Durable Objects está disponíve
 npx wrangler login
 npm run deploy:cloudflare
 ```
+
+### Integração com Agentes de IA & CLI (API de Streaming Zero-Storage)
+
+Qualquer agente de IA ou script de teste pode escutar e validar webhooks em tempo real sem gravar nada no servidor:
+
+```bash
+# Aguarda 1 webhook (até 30s) em JSONL e encerra automaticamente
+curl -sN "http://localhost:3000/api/stream/<endpoint-id>?limit=1&timeout=30&format=jsonl" \
+  -H "Authorization: Bearer <OWNER_TOKEN>"
+
+# Simula erro 500 ou latência durante o teste
+curl -s -X PUT "http://localhost:3000/api/config/<endpoint-id>" \
+  -H "Authorization: Bearer <OWNER_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"response":{"statusCode":500,"contentType":"application/json","body":"{\"error\":\"simulated\"}"}}'
+```
+
+> Se nenhuma aba estiver aberta em `<endpoint-id>`, chamar `GET /api/stream/<endpoint-id>` inicia uma sessão efêmera para o agente e devolve um `ownerSecret` no evento inicial `ready`. Na UI, abra **Configurar → AI Agent / CLI** para copiar o comando e o prompt prontos.
 
 ## Segurança e Privacidade
 

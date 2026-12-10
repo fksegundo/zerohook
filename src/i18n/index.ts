@@ -142,6 +142,18 @@ const translations = {
     allowObserversTitle: "Allow read-only observers",
     allowObserversDesc:
       "When enabled, anyone with the URL hash can view incoming webhooks in real time without seeing credentials or changing settings.",
+    exportMenuTitle: "Export requests (JSON / JSONL / CSV)",
+    configTabAi: "AI Agent / CLI",
+    aiTabIntro:
+      "Let any AI coding agent (Claude Code, Cursor, Codex, Antigravity) or script listen for live webhooks and validate payloads in real time — still 100% zero-storage.",
+    aiWaitTitle: "1. Wait for the next webhook (JSONL stream)",
+    aiWaitHint:
+      "Blocks until 1 webhook arrives (up to 30s), prints it as JSONL to stdout, and exits cleanly. Use format=sse for Server-Sent Events.",
+    aiConfigTitle: "2. Update endpoint response via API (optional)",
+    aiPromptTitle: "3. Ready-to-paste AI Agent prompt",
+    aiCopyPrompt: "Copy prompt",
+    aiOwnerOnlyHint:
+      "Connect as the endpoint owner to see the pre-filled Owner Token in these commands.",
   },
   "pt-BR": {
     zeroStorageBadge: "0% Storage",
@@ -282,6 +294,18 @@ const translations = {
     allowObserversTitle: "Permitir observadores (somente leitura)",
     allowObserversDesc:
       "Quando ativado, quem abrir a URL com o ID poderá ver os webhooks recebidos em tempo real, sem ver credenciais nem alterar configurações.",
+    exportMenuTitle: "Exportar requisições (JSON / JSONL / CSV)",
+    configTabAi: "AI Agent / CLI",
+    aiTabIntro:
+      "Permita que qualquer agente de IA (Claude Code, Cursor, Codex, Antigravity) ou script escute e valide webhooks em tempo real — mantendo 100% zero-storage.",
+    aiWaitTitle: "1. Aguardar próximo webhook (stream JSONL)",
+    aiWaitHint:
+      "Fica aberto até chegar 1 webhook (máx. 30s), imprime em JSONL no stdout e encerra automaticamente. Use format=sse para Server-Sent Events.",
+    aiConfigTitle: "2. Configurar resposta via API (opcional)",
+    aiPromptTitle: "3. Prompt pronto para colar no Agente de IA",
+    aiCopyPrompt: "Copiar prompt",
+    aiOwnerOnlyHint:
+      "Conecte-se como dono do endpoint para ver o Owner Token preenchido automaticamente nestes comandos.",
   },
 } as const;
 

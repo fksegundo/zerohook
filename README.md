@@ -22,7 +22,8 @@ Built to be **vendor-agnostic**: self-host it anywhere with **Docker** or **Node
 - **Rich Inspection & DX**:
   - Syntax highlighting for JSON, XML/HTML, and `application/x-www-form-urlencoded` forms.
   - Real-time filtering by HTTP method (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`) and full-text search across path, headers, query params, and body.
-  - One-click **Copy as cURL** and **Export JSON** (from browser memory).
+  - One-click **Copy as cURL** and **Export as JSON, JSONL, or CSV** (from browser memory, with CSV formula-injection protection).
+- **AI Agent & CLI Streaming API**: Let AI coding agents (Claude Code, Cursor, Codex, Antigravity) or automated tests wait for live webhooks via `GET /api/stream/:id?limit=1&timeout=30&format=jsonl` (or SSE) and configure simulated responses via `PUT /api/config/:id` using the session **Owner Token** — still 100% zero-storage.
 - **Localhost Replay & Auto-Forward**: Forward any captured webhook directly from your browser to `http://localhost:<port>` (or any target URL), manually or automatically.
 - **Built-in i18n (EN / PT-BR)**: Automatically detects your browser language (defaults to English) with a one-click language switcher in the header.
 
@@ -100,6 +101,24 @@ An optional Cloudflare Workers + Durable Objects adapter is included in `worker/
 npx wrangler login
 npm run deploy:cloudflare
 ```
+
+### AI Agent & CLI Integration (Zero-Storage Streaming API)
+
+Any AI agent or CI script can listen for webhooks and validate payloads in real time without storing anything on the server:
+
+```bash
+# Wait for 1 webhook (up to 30s) as JSONL and exit cleanly
+curl -sN "http://localhost:3000/api/stream/<endpoint-id>?limit=1&timeout=30&format=jsonl" \
+  -H "Authorization: Bearer <OWNER_TOKEN>"
+
+# Simulate a 500 error or latency during tests
+curl -s -X PUT "http://localhost:3000/api/config/<endpoint-id>" \
+  -H "Authorization: Bearer <OWNER_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"response":{"statusCode":500,"contentType":"application/json","body":"{\"error\":\"simulated\"}"}}'
+```
+
+> If no browser tab is open on `<endpoint-id>`, calling `GET /api/stream/<endpoint-id>` starts an ephemeral agent-only session and returns a fresh `ownerSecret` in the initial `ready` event. You can also copy a ready-to-paste prompt from **Configure → AI Agent / CLI** in the UI.
 
 ## Security & Privacy Design
 

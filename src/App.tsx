@@ -42,6 +42,7 @@ import {
   methodBadgeClasses,
   replayWebhook,
 } from "./utils/format";
+import { exportEventsFile, type ExportFormat } from "./utils/export";
 import { playNotificationChime } from "./utils/sound";
 
 const MAX_IN_MEMORY_EVENTS = 500;
@@ -116,6 +117,7 @@ export default function App() {
   const [copiedCurl, setCopiedCurl] = useState(false);
   const [sendingTest, setSendingTest] = useState(false);
   const [testSentFeedback, setTestSentFeedback] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -486,16 +488,9 @@ export default function App() {
     }
   };
 
-  const handleExportJson = () => {
-    const blob = new Blob([JSON.stringify(events, null, 2)], {
-      type: "application/json",
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `zerohook-${endpointId}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const handleExport = (format: ExportFormat) => {
+    exportEventsFile(events, endpointId, format);
+    setExportMenuOpen(false);
   };
 
   const filteredEvents = useMemo(() => {
@@ -928,20 +923,36 @@ export default function App() {
                   ? t.reqInMemorySingular
                   : t.reqInMemoryPlural}
               </span>
-              <div className="flex items-center gap-1">
+              <div className="relative flex items-center gap-1">
                 <button
                   type="button"
                   disabled={events.length === 0}
-                  onClick={handleExportJson}
-                  title={t.exportJsonTitle}
-                  className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-30"
+                  onClick={() => setExportMenuOpen((v) => !v)}
+                  title={t.exportMenuTitle}
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-30"
                 >
                   <Download className="h-3.5 w-3.5" />
                 </button>
+                {exportMenuOpen && events.length > 0 && (
+                  <div className="absolute right-7 bottom-8 z-30 w-28 overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900 py-1 shadow-xl">
+                    {(["json", "jsonl", "csv"] as const).map((fmt) => (
+                      <button
+                        key={fmt}
+                        type="button"
+                        onClick={() => handleExport(fmt)}
+                        className="flex w-full items-center justify-between px-3 py-1.5 text-left font-mono text-[11px] uppercase text-zinc-200 hover:bg-zinc-800 hover:text-emerald-300"
+                      >
+                        <span>.{fmt}</span>
+                        <Download className="h-3 w-3 text-zinc-500" />
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <button
                   type="button"
                   disabled={events.length === 0}
                   onClick={() => {
+                    setExportMenuOpen(false);
                     setEvents([]);
                     setSelectedId(null);
                     setUnreadIds(new Set());
@@ -1041,6 +1052,8 @@ export default function App() {
         <ConfigModal
           open={configOpen}
           onClose={() => setConfigOpen(false)}
+          endpointId={endpointId}
+          webhookUrl={webhookUrl}
           isOwner={isOwner}
           ownerSecret={ownerSecret}
           config={config}
