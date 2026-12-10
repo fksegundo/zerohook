@@ -21,14 +21,12 @@ import {
   Wifi,
   WifiOff,
 } from "lucide-react";
-import {
-  DEFAULT_ENDPOINT_CONFIG,
-  type EndpointConfig,
-  type ServerToClientMessage,
-  type WebhookEvent,
-} from "../shared/types";
+import type { WebhookEvent } from "../shared/types";
 import { ConfigModal, type ConfigTab } from "./components/ConfigModal";
 import { RequestDetail } from "./components/RequestDetail";
+import { useNotifications } from "./hooks/useNotifications";
+import { useWebhookConnection } from "./hooks/useWebhookConnection";
+import { useWebhookEvents } from "./hooks/useWebhookEvents";
 import {
   I18nContext,
   detectInitialLocale,
@@ -36,6 +34,7 @@ import {
   persistLocale,
   type Locale,
 } from "./i18n";
+import { exportEventsFile, type ExportFormat } from "./utils/export";
 import {
   buildQuickStartCurl,
   formatBytes,
@@ -44,10 +43,7 @@ import {
   methodBadgeClasses,
   replayWebhook,
 } from "./utils/format";
-import { exportEventsFile, type ExportFormat } from "./utils/export";
-import { playNotificationChime } from "./utils/sound";
 
-const MAX_IN_MEMORY_EVENTS = 500;
 const METHOD_FILTERS = ["ALL", "GET", "POST", "PUT", "PATCH", "DELETE"] as const;
 
 function getInitialEndpointId(): string {
@@ -75,52 +71,12 @@ export default function App() {
   }, [locale]);
 
   const [endpointId, setEndpointId] = useState<string>(getInitialEndpointId);
-  const [events, setEvents] = useState<WebhookEvent[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [unreadIds, setUnreadIds] = useState<Set<string>>(() => new Set());
-
-  const [config, setConfig] = useState<EndpointConfig>(() =>
-    structuredClone(DEFAULT_ENDPOINT_CONFIG)
-  );
-  const [isOwner, setIsOwner] = useState<boolean>(true);
-  const [isLocked, setIsLocked] = useState<boolean>(false);
-  const [ownerSecret, setOwnerSecret] = useState<string | null>(null);
-  const [unlockInput, setUnlockInput] = useState("");
-  const [unlockError, setUnlockError] = useState(false);
-  const [configOpen, setConfigOpen] = useState(false);
-  const [configTab, setConfigTab] = useState<ConfigTab>("response");
-
-  const openConfig = (tab: ConfigTab) => {
-    setConfigTab(tab);
-    setConfigOpen(true);
-  };
-
-  // Forwarding settings (kept only in memory)
   const [forwardUrl, setForwardUrl] = useState("http://localhost:3000/webhook");
   const [autoForward, setAutoForward] = useState(false);
 
-  // Opt-in browser notifications & sound
-  const [notificationsEnabled, setNotificationsEnabled] = useState(false);
-  const [notificationPermission, setNotificationPermission] = useState<
-    NotificationPermission | "unsupported"
-  >(() =>
-    typeof window !== "undefined" && "Notification" in window
-      ? Notification.permission
-      : "unsupported"
-  );
-  const [soundEnabled, setSoundEnabled] = useState(false);
-
-  // Filters
-  const [searchQuery, setSearchQuery] = useState("");
-  const [methodFilter, setMethodFilter] = useState<string>("ALL");
-
-  // Connection state
-  const [connectionState, setConnectionState] = useState<
-    "connecting" | "connected" | "reconnecting"
-  >("connecting");
-  const [listeners, setListeners] = useState(1);
-
-  // UI feedback
+  const [configOpen, setConfigOpen] = useState(false);
+  const [configTab, setConfigTab] = useState<ConfigTab>("response");
+  const [unlockInput, setUnlockInput] = useState("");
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [copiedCurl, setCopiedCurl] = useState(false);
   const [sendingTest, setSendingTest] = useState(false);
@@ -128,311 +84,106 @@ export default function App() {
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
-  const wsRef = useRef<WebSocket | null>(null);
-  const configRef = useRef(config);
-  const ownerSecretRef = useRef<string | null>(null);
-  const hasUserEditedConfigRef = useRef(false);
-  const notificationsRef = useRef(notificationsEnabled);
-  const soundRef = useRef(soundEnabled);
   const autoForwardRef = useRef(autoForward);
   const forwardUrlRef = useRef(forwardUrl);
 
   useEffect(() => {
-    configRef.current = config;
-    notificationsRef.current = notificationsEnabled;
-    soundRef.current = soundEnabled;
     autoForwardRef.current = autoForward;
     forwardUrlRef.current = forwardUrl;
-  }, [config, notificationsEnabled, soundEnabled, autoForward, forwardUrl]);
+  }, [autoForward, forwardUrl]);
 
-  const ownerStorageKey = `zerohook_owner_${endpointId}`;
+  const {
+    events,
+    filteredEvents,
+    selectedId,
+    selectedEvent,
+    unreadIds,
+    searchQuery,
+    setSearchQuery,
+    methodFilter,
+    setMethodFilter,
+    addEvent,
+    selectEvent,
+    clearEvents,
+  } = useWebhookEvents();
+
+  const {
+    notificationsEnabled,
+    notificationPermission,
+    soundEnabled,
+    toggleNotifications,
+    toggleSound,
+    notifyWebhook,
+  } = useNotifications(selectEvent);
+
+  const handleIncomingWebhook = useCallback(
+    (event: WebhookEvent) => {
+      addEvent(event);
+      notifyWebhook(event);
+      if (
+        autoForwardRef.current &&
+        forwardUrlRef.current.trim() &&
+        event.authStatus !== "unauthorized"
+      ) {
+        void replayWebhook(event, forwardUrlRef.current.trim());
+      }
+    },
+    [addEvent, notifyWebhook]
+  );
+
+  const {
+    config,
+    updateConfig,
+    isOwner,
+    isLocked,
+    ownerSecret,
+    unlockError,
+    setUnlockError,
+    claimOwner,
+    resetForNewEndpoint,
+    connectionState,
+    listeners,
+  } = useWebhookConnection({
+    endpointId,
+    onWebhook: handleIncomingWebhook,
+  });
 
   const webhookUrl = `${window.location.origin}/h/${endpointId}`;
 
-  // Relative time ticker
+  const openConfig = (tab: ConfigTab) => {
+    setConfigTab(tab);
+    setConfigOpen(true);
+  };
+
   useEffect(() => {
     const interval = setInterval(() => setNowTick(Date.now()), 10_000);
     return () => clearInterval(interval);
   }, []);
 
-  // Sync URL hash changes
   useEffect(() => {
     const onHashChange = () => {
       const next = window.location.hash.replace(/^#\/?/, "").trim();
       if (/^[a-zA-Z0-9_-]{6,64}$/.test(next) && next !== endpointId) {
         setEndpointId(next);
-        setEvents([]);
-        setSelectedId(null);
-        setUnreadIds(new Set());
+        clearEvents();
       }
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
-  }, [endpointId]);
-
-  const sendConfigOverWs = useCallback(
-    (ws: WebSocket | null, cfg: EndpointConfig) => {
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(
-          JSON.stringify({
-            type: "config",
-            config: cfg,
-            ...(ownerSecretRef.current
-              ? { ownerSecret: ownerSecretRef.current }
-              : {}),
-          })
-        );
-      }
-    },
-    []
-  );
-
-  const handleChangeConfig = useCallback(
-    (next: EndpointConfig) => {
-      hasUserEditedConfigRef.current = true;
-      setConfig(next);
-      sendConfigOverWs(wsRef.current, next);
-    },
-    [sendConfigOverWs]
-  );
-
-  // WebSocket connection lifecycle
-  useEffect(() => {
-    let closedByUser = false;
-    let reconnectAttempt = 0;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-    let pingTimer: ReturnType<typeof setInterval> | null = null;
-
-    const connect = () => {
-      if (closedByUser) return;
-      setConnectionState(reconnectAttempt === 0 ? "connecting" : "reconnecting");
-
-      const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const ws = new WebSocket(
-        `${wsProto}//${window.location.host}/ws/${endpointId}`
-      );
-      wsRef.current = ws;
-
-      ws.addEventListener("open", () => {
-        reconnectAttempt = 0;
-        setConnectionState("connected");
-
-        pingTimer = setInterval(() => {
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: "ping" }));
-          }
-        }, 25_000);
-      });
-
-      ws.addEventListener("message", (ev) => {
-        if (typeof ev.data !== "string") return;
-        try {
-          const msg = JSON.parse(ev.data) as ServerToClientMessage;
-          if (msg.type === "connected") {
-            setListeners(msg.listeners);
-            if (msg.isOwner && msg.ownerSecret) {
-              ownerSecretRef.current = msg.ownerSecret;
-              setOwnerSecret(msg.ownerSecret);
-              setIsOwner(true);
-              setIsLocked(false);
-              setUnlockError(false);
-              try {
-                sessionStorage.setItem(ownerStorageKey, msg.ownerSecret);
-              } catch {
-                // Ignore storage errors
-              }
-              if (hasUserEditedConfigRef.current) {
-                sendConfigOverWs(ws, configRef.current);
-              } else if (msg.config) {
-                setConfig(msg.config);
-              }
-            } else {
-              setIsOwner(false);
-              setIsLocked(Boolean(msg.locked));
-              if (msg.config) {
-                setConfig(msg.config);
-              }
-              let savedSecret: string | null = ownerSecretRef.current;
-              if (!savedSecret) {
-                try {
-                  savedSecret = sessionStorage.getItem(ownerStorageKey);
-                } catch {
-                  savedSecret = null;
-                }
-              }
-              if (savedSecret) {
-                ownerSecretRef.current = savedSecret;
-                ws.send(
-                  JSON.stringify({
-                    type: "claim_owner",
-                    ownerSecret: savedSecret,
-                  })
-                );
-              }
-            }
-          } else if (msg.type === "owner_granted") {
-            setIsOwner(true);
-            setIsLocked(false);
-            setUnlockError(false);
-            if (ownerSecretRef.current) {
-              setOwnerSecret(ownerSecretRef.current);
-              try {
-                sessionStorage.setItem(ownerStorageKey, ownerSecretRef.current);
-              } catch {
-                // Ignore storage errors
-              }
-            }
-            setConfig(msg.config);
-          } else if (msg.type === "owner_denied") {
-            setUnlockError(true);
-          } else if (msg.type === "locked") {
-            setIsOwner(false);
-            setIsLocked(true);
-          } else if (msg.type === "config_updated") {
-            setIsLocked(false);
-            setConfig(msg.config);
-          } else if (msg.type === "listeners") {
-            setListeners(msg.listeners);
-          } else if (msg.type === "webhook") {
-            const event = msg.payload;
-
-            setEvents((prev) =>
-              [event, ...prev].slice(0, MAX_IN_MEMORY_EVENTS)
-            );
-            setUnreadIds((prev) => {
-              const next = new Set(prev);
-              next.add(event.id);
-              return next;
-            });
-            setSelectedId((curr) =>
-              event.headers["x-zerohook-test"] === "true"
-                ? event.id
-                : (curr ?? event.id)
-            );
-
-            if (soundRef.current) {
-              playNotificationChime(event.authStatus === "unauthorized");
-            }
-
-            if (
-              notificationsRef.current &&
-              "Notification" in window &&
-              Notification.permission === "granted"
-            ) {
-              const bodyPreview = event.body
-                ? event.body.replace(/\s+/g, " ").slice(0, 110)
-                : `Status ${event.responseSent.statusCode} • ${formatBytes(event.bodySize)}`;
-              const title = `${event.method} ${event.path} (${event.responseSent.statusCode})`;
-              const notif = new Notification(title, {
-                body: bodyPreview,
-                tag: `zerohook-${event.id}`,
-              });
-              notif.onclick = () => {
-                window.focus();
-                setSelectedId(event.id);
-                setUnreadIds((prev) => {
-                  const next = new Set(prev);
-                  next.delete(event.id);
-                  return next;
-                });
-                notif.close();
-              };
-            }
-
-            if (
-              autoForwardRef.current &&
-              forwardUrlRef.current.trim() &&
-              event.authStatus !== "unauthorized"
-            ) {
-              void replayWebhook(event, forwardUrlRef.current.trim());
-            }
-          }
-        } catch {
-          // Ignore malformed messages
-        }
-      });
-
-      ws.addEventListener("close", () => {
-        if (pingTimer) clearInterval(pingTimer);
-        wsRef.current = null;
-        if (closedByUser) return;
-
-        setConnectionState("reconnecting");
-        reconnectAttempt += 1;
-        const delay = Math.min(500 * Math.pow(1.6, reconnectAttempt - 1), 5000);
-        reconnectTimer = setTimeout(connect, delay);
-      });
-
-      ws.addEventListener("error", () => {
-        ws.close();
-      });
-    };
-
-    connect();
-
-    return () => {
-      closedByUser = true;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      if (pingTimer) clearInterval(pingTimer);
-      wsRef.current?.close();
-      wsRef.current = null;
-    };
-  }, [endpointId, ownerStorageKey, sendConfigOverWs]);
-
-  const handleToggleNotifications = async () => {
-    if (notificationPermission === "unsupported") return;
-
-    if (notificationsEnabled) {
-      setNotificationsEnabled(false);
-      return;
-    }
-
-    if (Notification.permission === "granted") {
-      setNotificationsEnabled(true);
-      setNotificationPermission("granted");
-      return;
-    }
-
-    if (Notification.permission === "denied") {
-      setNotificationPermission("denied");
-      return;
-    }
-
-    const perm = await Notification.requestPermission();
-    setNotificationPermission(perm);
-    if (perm === "granted") {
-      setNotificationsEnabled(true);
-    }
-  };
+  }, [endpointId, clearEvents]);
 
   const handleNewEndpoint = () => {
     const nextId = generateEndpointId();
     window.history.replaceState(null, "", `#/${nextId}`);
-    ownerSecretRef.current = null;
-    hasUserEditedConfigRef.current = false;
-    setOwnerSecret(null);
-    setIsOwner(true);
-    setIsLocked(false);
+    resetForNewEndpoint();
     setUnlockInput("");
-    setUnlockError(false);
-    setConfig(structuredClone(DEFAULT_ENDPOINT_CONFIG));
     setEndpointId(nextId);
-    setEvents([]);
-    setSelectedId(null);
-    setUnreadIds(new Set());
+    clearEvents();
   };
 
   const handleUnlockSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const token = unlockInput.trim();
-    if (!token || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-      return;
-    }
-    setUnlockError(false);
-    ownerSecretRef.current = token;
-    wsRef.current.send(
-      JSON.stringify({ type: "claim_owner", ownerSecret: token })
-    );
+    claimOwner(unlockInput);
   };
 
   const handleCopyUrl = async () => {
@@ -499,49 +250,6 @@ export default function App() {
   const handleExport = (format: ExportFormat) => {
     exportEventsFile(events, endpointId, format);
     setExportMenuOpen(false);
-  };
-
-  const filteredEvents = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return events.filter((ev) => {
-      if (methodFilter !== "ALL" && ev.method !== methodFilter) return false;
-      if (!q) return true;
-      if (ev.path.toLowerCase().includes(q)) return true;
-      if (ev.method.toLowerCase().includes(q)) return true;
-      if (ev.body.toLowerCase().includes(q)) return true;
-      if (
-        Object.entries(ev.headers).some(
-          ([k, v]) =>
-            k.toLowerCase().includes(q) || v.toLowerCase().includes(q)
-        )
-      ) {
-        return true;
-      }
-      if (
-        Object.entries(ev.query).some(
-          ([k, v]) =>
-            k.toLowerCase().includes(q) || v.toLowerCase().includes(q)
-        )
-      ) {
-        return true;
-      }
-      return false;
-    });
-  }, [events, searchQuery, methodFilter]);
-
-  const selectedEvent = useMemo(
-    () => events.find((e) => e.id === selectedId) ?? null,
-    [events, selectedId]
-  );
-
-  const selectEvent = (id: string) => {
-    setSelectedId(id);
-    setUnreadIds((prev) => {
-      if (!prev.has(id)) return prev;
-      const next = new Set(prev);
-      next.delete(id);
-      return next;
-    });
   };
 
   const quickStartCurl = useMemo(
@@ -701,7 +409,7 @@ export default function App() {
             {/* Opt-in Notifications */}
             <button
               type="button"
-              onClick={handleToggleNotifications}
+              onClick={toggleNotifications}
               disabled={notificationPermission === "unsupported"}
               title={
                 notificationPermission === "unsupported"
@@ -737,11 +445,7 @@ export default function App() {
             {/* Optional Sound */}
             <button
               type="button"
-              onClick={() => {
-                const next = !soundEnabled;
-                setSoundEnabled(next);
-                if (next) playNotificationChime(false);
-              }}
+              onClick={toggleSound}
               title={soundEnabled ? t.soundOnTitle : t.soundOffTitle}
               className={`rounded-lg border p-1.5 transition ${
                 soundEnabled
@@ -843,254 +547,252 @@ export default function App() {
             </div>
           </div>
         ) : (
-        <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-          {/* Left Sidebar: Request List */}
-          <aside className="flex h-64 w-full shrink-0 flex-col border-b border-zinc-800/90 bg-zinc-950/60 md:h-auto md:w-80 md:border-r md:border-b-0 lg:w-96">
-            {/* Search + Method Filters */}
-            <div className="space-y-2 border-b border-zinc-800/80 p-3">
-              <div className="relative">
-                <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={t.searchPlaceholder}
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-900 py-1.5 pr-3 pl-8 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
-                />
-              </div>
-
-              <div className="flex flex-wrap gap-1">
-                {METHOD_FILTERS.map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => setMethodFilter(m)}
-                    className={`rounded px-2 py-0.5 font-mono text-[10px] font-semibold transition ${
-                      methodFilter === m
-                        ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40"
-                        : "bg-zinc-900 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
-                    }`}
-                  >
-                    {m}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Request Items */}
-            <div className="flex-1 overflow-y-auto divide-y divide-zinc-800/60">
-              {filteredEvents.length === 0 ? (
-                <div className="flex h-full flex-col items-center justify-center p-6 text-center">
-                  <div className="mb-2 flex h-9 w-9 items-center justify-center rounded-full bg-zinc-900 text-zinc-500">
-                    <Activity className="h-4 w-4 animate-pulse text-emerald-500/70" />
-                  </div>
-                  <p className="text-xs font-medium text-zinc-400">
-                    {events.length === 0
-                      ? t.waitingRequests
-                      : t.noMatchingRequests}
-                  </p>
-                  <p className="mt-1 text-[11px] text-zinc-600">
-                    {t.nothingStoredHint}
-                  </p>
+          <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+            {/* Left Sidebar: Request List */}
+            <aside className="flex h-64 w-full shrink-0 flex-col border-b border-zinc-800/90 bg-zinc-950/60 md:h-auto md:w-80 md:border-r md:border-b-0 lg:w-96">
+              {/* Search + Method Filters */}
+              <div className="space-y-2 border-b border-zinc-800/80 p-3">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder={t.searchPlaceholder}
+                    className="w-full rounded-lg border border-zinc-800 bg-zinc-900 py-1.5 pr-3 pl-8 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
+                  />
                 </div>
-              ) : (
-                filteredEvents.map((ev) => {
-                  const isSelected = ev.id === selectedId;
-                  const isUnread = unreadIds.has(ev.id);
-                  return (
+
+                <div className="flex flex-wrap gap-1">
+                  {METHOD_FILTERS.map((m) => (
                     <button
-                      key={ev.id}
+                      key={m}
                       type="button"
-                      onClick={() => selectEvent(ev.id)}
-                      className={`flex w-full items-start gap-2.5 px-3 py-2.5 text-left transition ${
-                        isSelected
-                          ? "bg-zinc-900/95 ring-1 ring-inset ring-emerald-500/30"
-                          : "hover:bg-zinc-900/50"
+                      onClick={() => setMethodFilter(m)}
+                      className={`rounded px-2 py-0.5 font-mono text-[10px] font-semibold transition ${
+                        methodFilter === m
+                          ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40"
+                          : "bg-zinc-900 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
                       }`}
                     >
-                      <div className="mt-1.5 flex w-2 shrink-0 justify-center">
-                        {isUnread && (
-                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                        )}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex min-w-0 items-center gap-1.5">
-                            <span
-                              className={`rounded border px-1.5 py-0.2 font-mono text-[10px] font-bold ${methodBadgeClasses(
-                                ev.method
-                              )}`}
-                            >
-                              {ev.method}
-                            </span>
-                            <span className="truncate font-mono text-xs text-zinc-200">
-                              {ev.path}
-                            </span>
-                          </div>
-                          <span
-                            className={`shrink-0 font-mono text-[10px] font-semibold ${
-                              ev.responseSent.statusCode >= 400
-                                ? "text-rose-400"
-                                : "text-emerald-400/80"
-                            }`}
-                          >
-                            {ev.responseSent.statusCode}
-                          </span>
-                        </div>
-                        <div className="mt-1 flex items-center justify-between text-[11px] text-zinc-500">
-                          <span className="font-mono">
-                            {formatBytes(ev.bodySize)}
-                          </span>
-                          <span>
-                            {formatRelativeTime(ev.timestamp, nowTick, t.now)}
-                          </span>
-                        </div>
-                      </div>
+                      {m}
                     </button>
-                  );
-                })
-              )}
-            </div>
-
-            {/* Sidebar Footer */}
-            <div className="flex items-center justify-between border-t border-zinc-800/80 bg-zinc-950 px-3 py-2 text-[11px] text-zinc-500">
-              <span>
-                {events.length}{" "}
-                {events.length === 1
-                  ? t.reqInMemorySingular
-                  : t.reqInMemoryPlural}
-              </span>
-              <div className="relative flex items-center gap-1">
-                <button
-                  type="button"
-                  disabled={events.length === 0}
-                  onClick={() => setExportMenuOpen((v) => !v)}
-                  title={t.exportMenuTitle}
-                  className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-30"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                </button>
-                {exportMenuOpen && events.length > 0 && (
-                  <div className="absolute right-7 bottom-8 z-30 w-28 overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900 py-1 shadow-xl">
-                    {(["json", "jsonl", "csv"] as const).map((fmt) => (
-                      <button
-                        key={fmt}
-                        type="button"
-                        onClick={() => handleExport(fmt)}
-                        className="flex w-full items-center justify-between px-3 py-1.5 text-left font-mono text-[11px] uppercase text-zinc-200 hover:bg-zinc-800 hover:text-emerald-300"
-                      >
-                        <span>.{fmt}</span>
-                        <Download className="h-3 w-3 text-zinc-500" />
-                      </button>
-                    ))}
-                  </div>
-                )}
-                <button
-                  type="button"
-                  disabled={events.length === 0}
-                  onClick={() => {
-                    setExportMenuOpen(false);
-                    setEvents([]);
-                    setSelectedId(null);
-                    setUnreadIds(new Set());
-                  }}
-                  title={t.clearAllTitle}
-                  className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-rose-400 disabled:opacity-30"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
-          </aside>
-
-          {/* Right Main Pane */}
-          <main className="min-w-0 flex-1 overflow-hidden bg-zinc-950">
-            {selectedEvent ? (
-              <RequestDetail
-                key={selectedEvent.id}
-                event={selectedEvent}
-                defaultForwardUrl={forwardUrl}
-              />
-            ) : (
-              <div className="flex h-full items-center justify-center overflow-y-auto p-6">
-                <div className="w-full max-w-xl space-y-5">
-                  <div className="space-y-2">
-                    <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-300">
-                      <Shield className="h-3.5 w-3.5" />
-                      {t.emptyBadge}
-                    </div>
-                    <h1 className="text-xl font-bold tracking-tight text-zinc-100">
-                      {t.emptyTitle}
-                    </h1>
-                    <p className="text-sm leading-relaxed text-zinc-400">
-                      {t.emptyDescPrefix}{" "}
-                      <code className="rounded bg-zinc-900 px-1.5 py-0.5 text-xs text-zinc-300">
-                        /h/{endpointId}/stripe
-                      </code>
-                      {t.emptyDescSuffix}
-                    </p>
-                  </div>
-
-                  {/* Quickstart cURL */}
-                  <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/60">
-                    <div className="flex items-center justify-between border-b border-zinc-800 px-3.5 py-2">
-                      <span className="text-xs font-medium text-zinc-400">
-                        {t.quickStartCurl}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await navigator.clipboard.writeText(quickStartCurl);
-                          setCopiedCurl(true);
-                          setTimeout(() => setCopiedCurl(false), 1600);
-                        }}
-                        className="inline-flex items-center gap-1 rounded-md bg-zinc-800 px-2 py-1 text-[11px] text-zinc-200 hover:bg-zinc-700"
-                      >
-                        {copiedCurl ? (
-                          <Check className="h-3 w-3 text-emerald-400" />
-                        ) : (
-                          <Copy className="h-3 w-3" />
-                        )}
-                        {copiedCurl ? t.copied : t.copy}
-                      </button>
-                    </div>
-                    <pre className="overflow-x-auto p-4 font-mono text-xs leading-relaxed text-emerald-300">
-                      {quickStartCurl}
-                    </pre>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-3">
-                    <button
-                      type="button"
-                      disabled={sendingTest}
-                      onClick={handleSendTest}
-                      className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-50"
-                    >
-                      <FlaskConical className="h-4 w-4" />
-                      {t.sendTestNow}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openConfig("ai")}
-                      className="inline-flex items-center gap-2 rounded-lg border border-violet-500/35 bg-violet-500/10 px-4 py-2 text-xs font-medium text-violet-200 transition hover:bg-violet-500/20"
-                    >
-                      <Bot className="h-4 w-4 text-violet-400" />
-                      {t.connectAiAgent}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openConfig("auth")}
-                      className="inline-flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-2 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800"
-                    >
-                      <Settings className="h-4 w-4 text-zinc-400" />
-                      {t.configureAuthResponse}
-                    </button>
-                  </div>
+                  ))}
                 </div>
               </div>
-            )}
-          </main>
-        </div>
+
+              {/* Request Items */}
+              <div className="flex-1 overflow-y-auto divide-y divide-zinc-800/60">
+                {filteredEvents.length === 0 ? (
+                  <div className="flex h-full flex-col items-center justify-center p-6 text-center">
+                    <div className="mb-2 flex h-9 w-9 items-center justify-center rounded-full bg-zinc-900 text-zinc-500">
+                      <Activity className="h-4 w-4 animate-pulse text-emerald-500/70" />
+                    </div>
+                    <p className="text-xs font-medium text-zinc-400">
+                      {events.length === 0
+                        ? t.waitingRequests
+                        : t.noMatchingRequests}
+                    </p>
+                    <p className="mt-1 text-[11px] text-zinc-600">
+                      {t.nothingStoredHint}
+                    </p>
+                  </div>
+                ) : (
+                  filteredEvents.map((ev) => {
+                    const isSelected = ev.id === selectedId;
+                    const isUnread = unreadIds.has(ev.id);
+                    return (
+                      <button
+                        key={ev.id}
+                        type="button"
+                        onClick={() => selectEvent(ev.id)}
+                        className={`flex w-full items-start gap-2.5 px-3 py-2.5 text-left transition ${
+                          isSelected
+                            ? "bg-zinc-900/95 ring-1 ring-inset ring-emerald-500/30"
+                            : "hover:bg-zinc-900/50"
+                        }`}
+                      >
+                        <div className="mt-1.5 flex w-2 shrink-0 justify-center">
+                          {isUnread && (
+                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <span
+                                className={`rounded border px-1.5 py-0.2 font-mono text-[10px] font-bold ${methodBadgeClasses(
+                                  ev.method
+                                )}`}
+                              >
+                                {ev.method}
+                              </span>
+                              <span className="truncate font-mono text-xs text-zinc-200">
+                                {ev.path}
+                              </span>
+                            </div>
+                            <span
+                              className={`shrink-0 font-mono text-[10px] font-semibold ${
+                                ev.responseSent.statusCode >= 400
+                                  ? "text-rose-400"
+                                  : "text-emerald-400/80"
+                              }`}
+                            >
+                              {ev.responseSent.statusCode}
+                            </span>
+                          </div>
+                          <div className="mt-1 flex items-center justify-between text-[11px] text-zinc-500">
+                            <span className="font-mono">
+                              {formatBytes(ev.bodySize)}
+                            </span>
+                            <span>
+                              {formatRelativeTime(ev.timestamp, nowTick, t.now)}
+                            </span>
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Sidebar Footer */}
+              <div className="flex items-center justify-between border-t border-zinc-800/80 bg-zinc-950 px-3 py-2 text-[11px] text-zinc-500">
+                <span>
+                  {events.length}{" "}
+                  {events.length === 1
+                    ? t.reqInMemorySingular
+                    : t.reqInMemoryPlural}
+                </span>
+                <div className="relative flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={events.length === 0}
+                    onClick={() => setExportMenuOpen((v) => !v)}
+                    title={t.exportMenuTitle}
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-30"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                  </button>
+                  {exportMenuOpen && events.length > 0 && (
+                    <div className="absolute right-7 bottom-8 z-30 w-28 overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900 py-1 shadow-xl">
+                      {(["json", "jsonl", "csv"] as const).map((fmt) => (
+                        <button
+                          key={fmt}
+                          type="button"
+                          onClick={() => handleExport(fmt)}
+                          className="flex w-full items-center justify-between px-3 py-1.5 text-left font-mono text-[11px] uppercase text-zinc-200 hover:bg-zinc-800 hover:text-emerald-300"
+                        >
+                          <span>.{fmt}</span>
+                          <Download className="h-3 w-3 text-zinc-500" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    disabled={events.length === 0}
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      clearEvents();
+                    }}
+                    title={t.clearAllTitle}
+                    className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-rose-400 disabled:opacity-30"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            </aside>
+
+            {/* Right Main Pane */}
+            <main className="min-w-0 flex-1 overflow-hidden bg-zinc-950">
+              {selectedEvent ? (
+                <RequestDetail
+                  key={selectedEvent.id}
+                  event={selectedEvent}
+                  defaultForwardUrl={forwardUrl}
+                />
+              ) : (
+                <div className="flex h-full items-center justify-center overflow-y-auto p-6">
+                  <div className="w-full max-w-xl space-y-5">
+                    <div className="space-y-2">
+                      <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-300">
+                        <Shield className="h-3.5 w-3.5" />
+                        {t.emptyBadge}
+                      </div>
+                      <h1 className="text-xl font-bold tracking-tight text-zinc-100">
+                        {t.emptyTitle}
+                      </h1>
+                      <p className="text-sm leading-relaxed text-zinc-400">
+                        {t.emptyDescPrefix}{" "}
+                        <code className="rounded bg-zinc-900 px-1.5 py-0.5 text-xs text-zinc-300">
+                          /h/{endpointId}/stripe
+                        </code>
+                        {t.emptyDescSuffix}
+                      </p>
+                    </div>
+
+                    {/* Quickstart cURL */}
+                    <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/60">
+                      <div className="flex items-center justify-between border-b border-zinc-800 px-3.5 py-2">
+                        <span className="text-xs font-medium text-zinc-400">
+                          {t.quickStartCurl}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await navigator.clipboard.writeText(quickStartCurl);
+                            setCopiedCurl(true);
+                            setTimeout(() => setCopiedCurl(false), 1600);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md bg-zinc-800 px-2 py-1 text-[11px] text-zinc-200 hover:bg-zinc-700"
+                        >
+                          {copiedCurl ? (
+                            <Check className="h-3 w-3 text-emerald-400" />
+                          ) : (
+                            <Copy className="h-3 w-3" />
+                          )}
+                          {copiedCurl ? t.copied : t.copy}
+                        </button>
+                      </div>
+                      <pre className="overflow-x-auto p-4 font-mono text-xs leading-relaxed text-emerald-300">
+                        {quickStartCurl}
+                      </pre>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3">
+                      <button
+                        type="button"
+                        disabled={sendingTest}
+                        onClick={handleSendTest}
+                        className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-50"
+                      >
+                        <FlaskConical className="h-4 w-4" />
+                        {t.sendTestNow}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openConfig("ai")}
+                        className="inline-flex items-center gap-2 rounded-lg border border-violet-500/35 bg-violet-500/10 px-4 py-2 text-xs font-medium text-violet-200 transition hover:bg-violet-500/20"
+                      >
+                        <Bot className="h-4 w-4 text-violet-400" />
+                        {t.connectAiAgent}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openConfig("auth")}
+                        className="inline-flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-2 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800"
+                      >
+                        <Settings className="h-4 w-4 text-zinc-400" />
+                        {t.configureAuthResponse}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </main>
+          </div>
         )}
 
         {/* Config Modal */}
@@ -1104,7 +806,7 @@ export default function App() {
           isOwner={isOwner}
           ownerSecret={ownerSecret}
           config={config}
-          onChangeConfig={handleChangeConfig}
+          onChangeConfig={updateConfig}
           forwardUrl={forwardUrl}
           onChangeForwardUrl={setForwardUrl}
           autoForward={autoForward}

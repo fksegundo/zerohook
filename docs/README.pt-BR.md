@@ -124,12 +124,16 @@ curl -s -X PUT "http://localhost:3000/api/config/<endpoint-id>" \
 
 ## Segurança e Privacidade
 
-- **Zero persistência**: payloads, headers e credenciais nunca tocam banco de dados, disco ou logs. Na Cloudflare Workers, o Durable Object usa a **WebSocket Hibernation API** com `serializeAttachment()` (zero disco e zero custo de duração GB-s enquanto ocioso).
-- **Privado por padrão (Owner Token + observadores opt-in)**: a primeira aba conectada recebe um **Owner Token** de sessão (guardado apenas em `sessionStorage`, nunca na URL). Se outra pessoa abrir um endpoint já ativo, o acesso fica **bloqueado** (nenhum payload ou config é exposto) e a tela solicita o Owner Token ou oferece 1 clique para gerar um novo endpoint. O dono pode ativar opcionalmente **observadores somente leitura** (com credenciais mascaradas) para debug em equipe.
+- **Zero persistência de payloads de webhooks**: payloads, headers e query params recebidos **nunca** são gravados em banco de dados, disco ou logs.
+  - Em **Node.js / Docker**, tudo (sessões, config e relay) vive estritamente na RAM do processo e desaparece quando o último listener desconecta.
+  - No adaptador opcional da **Cloudflare Workers**, o Durable Object usa a **WebSocket Hibernation API** com `serializeAttachment()` para que metadados/config da sessão sobrevivam à hibernação enquanto houver abas abertas (zero custo de duração GB-s ocioso e zero persistência de payloads; os attachments somem ao fechar a última aba).
+- **Privado por padrão (Owner Token + observadores opt-in)**: a primeira aba conectada recebe um **Owner Token** de sessão (guardado apenas em `sessionStorage`, nunca na URL). Se outra pessoa abrir um endpoint já ativo, o acesso fica **bloqueado** (nenhum payload ou config é exposto) e a tela solicita o Owner Token ou oferece 1 clique para gerar um novo endpoint. O dono pode ativar opcionalmente **observadores somente leitura** (com credenciais mascaradas).
+  - *Nota de modelo de ameaça*: como sessões são criadas de forma efêmera na primeira conexão (*first-connector-owns-the-session*), não compartilhe uma URL antes de abri-la primeiro — os IDs gerados têm ~82,7 bits de entropia sem viés via CSPRNG (`36^16`), tornando adivinhação inviável.
+- **Proteção de `Origin` e Backpressure**: upgrades WebSocket validam `Origin` contra `Host` (mitigação de CSWSH), updates de config têm rate limit por socket, e consumidores lentos de WebSocket/stream HTTP que ultrapassarem `2 MB` de buffer de saída são desconectados.
 - **Respostas de webhook isoladas (sandbox)**: toda resposta em `/h/*` força `Content-Security-Policy: sandbox`, `X-Content-Type-Options: nosniff` e `X-Frame-Options: DENY`, além de bloquear `Set-Cookie`, CSP, CORS e headers hop-by-hop contra phishing na mesma origem.
 - **Headers de segurança na UI**: CSP restritivo (`frame-ancestors 'none'`), `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` (impede vazamento do ID no hash) e `Permissions-Policy`.
-- **Limites contra abuso**: preview truncado em `512 KB`, rejeição rígida `413 Payload Too Large` acima de `2 MB`, máximo de `50` WebSockets simultâneos por endpoint, além de teto global de endpoints e rate limit por IP no Node.js.
-- **Auth em tempo constante**: Bearer tokens e Basic Auth validados com comparação `timing-safe`; credenciais vazias são tratadas como sem autenticação.
+- **Limites contra abuso**: preview truncado em `512 KB`, rejeição rígida `413 Payload Too Large` acima de `2 MB`, tratamento explícito de `aborted` / `readError` (corpos incompletos nunca viram webhooks vazios), máximo de `50` listeners simultâneos por endpoint, além de rate limit $O(1)$ por IP com expiração periódica e teto global de endpoints no Node.js.
+- **Auth em tempo constante nativo**: usa `node:crypto.timingSafeEqual` (Node.js) e `crypto.subtle.timingSafeEqual` (Cloudflare Workers) para Bearer tokens, Basic Auth e Owner Tokens; credenciais vazias são tratadas como sem autenticação.
 - **UI protegida contra XSS**: JSON, XML, headers e query params são renderizados como nós React escapados (sem `dangerouslySetInnerHTML`).
 
 ## Licença

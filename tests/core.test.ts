@@ -5,9 +5,11 @@ import {
   checkAuth,
   createDefaultConfig,
   encodeBase64Utf8,
+  isAllowedWebSocketOrigin,
   redactConfigForObserver,
   sanitizeConfig,
 } from "../shared/core.ts";
+import { SlidingWindowRateLimiter } from "../server/rateLimit.ts";
 
 describe("sanitizeConfig", () => {
   it("blocks dangerous response headers (Set-Cookie, CSP, CORS, hop-by-hop)", () => {
@@ -119,5 +121,35 @@ describe("buildWebhookOutcome", () => {
     assert.equal(out.responseHeaders["X-Content-Type-Options"], "nosniff");
     assert.equal(out.responseHeaders["X-ZeroHook-Listeners"], "0");
     assert.ok(out.responseHeaders["X-ZeroHook-Warning"]);
+  });
+});
+
+describe("isAllowedWebSocketOrigin", () => {
+  it("allows missing Origin (CLI/non-browser) and same-host Origin, rejects cross-site", () => {
+    assert.equal(isAllowedWebSocketOrigin(null, "localhost:3000"), true);
+    assert.equal(
+      isAllowedWebSocketOrigin("http://localhost:3000", "localhost:3000"),
+      true
+    );
+    assert.equal(
+      isAllowedWebSocketOrigin("https://evil.example", "localhost:3000"),
+      false
+    );
+    assert.equal(isAllowedWebSocketOrigin("not-a-url", "localhost:3000"), false);
+  });
+});
+
+describe("SlidingWindowRateLimiter", () => {
+  it("enforces limit with O(1) memory per key and evicts expired entries", () => {
+    const rl = new SlidingWindowRateLimiter(2, 1000, 10);
+    const t0 = 10_000;
+    assert.equal(rl.check("1.1.1.1", t0).allowed, true);
+    assert.equal(rl.check("1.1.1.1", t0 + 10).allowed, true);
+    assert.equal(rl.check("1.1.1.1", t0 + 20).allowed, false);
+    // After 2 full windows, counter resets and stale entries can be evicted
+    assert.equal(rl.check("1.1.1.1", t0 + 2500).allowed, true);
+    rl.evictExpired(t0 + 6000);
+    assert.equal(rl.size(), 0);
+    rl.close();
   });
 });

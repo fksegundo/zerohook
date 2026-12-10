@@ -1,8 +1,11 @@
 import {
   buildWebhookOutcome,
+  CONFIG_RATE_WINDOW_MS,
   createDefaultConfig,
   extractOwnerToken,
   formatStreamEvent,
+  isAllowedWebSocketOrigin,
+  MAX_CONFIG_UPDATES_PER_WINDOW,
   MAX_SOCKETS_PER_ENDPOINT,
   parseStreamOptions,
   readWebStreamWithLimit,
@@ -54,6 +57,10 @@ const API_HEADERS: Record<string, string> = {
 export class WebhookHub implements DurableObject {
   private ctx: DurableObjectState;
   private streamListeners = new Set<StreamListener>();
+  private configRateBySocket = new WeakMap<
+    WebSocket,
+    { windowStart: number; count: number }
+  >();
   // Used only while stream listeners are active with 0 WebSockets open
   private streamOnlySecret: string | null = null;
   private streamOnlyConfig: EndpointConfig | null = null;
@@ -71,6 +78,14 @@ export class WebhookHub implements DurableObject {
     if (url.pathname.startsWith("/ws/")) {
       if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
         return new Response("Expected WebSocket upgrade", { status: 426 });
+      }
+      if (
+        !isAllowedWebSocketOrigin(
+          request.headers.get("origin"),
+          request.headers.get("host") || url.host
+        )
+      ) {
+        return new Response("Forbidden Origin", { status: 403 });
       }
       return this.handleWebSocketUpgrade();
     }
@@ -463,6 +478,22 @@ export class WebhookHub implements DurableObject {
         return;
       }
 
+      const now = Date.now();
+      let rate = this.configRateBySocket.get(ws);
+      if (!rate || now - rate.windowStart > CONFIG_RATE_WINDOW_MS) {
+        rate = { windowStart: now, count: 0 };
+        this.configRateBySocket.set(ws, rate);
+      }
+      rate.count += 1;
+      if (rate.count > MAX_CONFIG_UPDATES_PER_WINDOW) {
+        this.send(ws, {
+          type: "error",
+          code: "RATE_LIMITED",
+          message: "Too many config updates; slow down",
+        });
+        return;
+      }
+
       const nextConfig = sanitizeConfig(msg.config);
       this.applyConfigUpdate(nextConfig, ownerSecret, sockets, ws);
     }
@@ -502,10 +533,9 @@ export class WebhookHub implements DurableObject {
     request: Request,
     url: URL
   ): Promise<Response> {
-    const { body, bodySize, isTruncated, tooLarge } =
-      await readWebStreamWithLimit(request);
+    const readResult = await readWebStreamWithLimit(request);
 
-    if (tooLarge) {
+    if (readResult.status === "tooLarge") {
       return new Response(
         JSON.stringify({ error: "Payload Too Large (max 2 MB)" }),
         {
@@ -518,6 +548,27 @@ export class WebhookHub implements DurableObject {
         }
       );
     }
+
+    if (readResult.status === "aborted" || readResult.status === "readError") {
+      return new Response(
+        JSON.stringify({
+          error:
+            readResult.status === "aborted"
+              ? "Request body aborted"
+              : "Failed to read request body",
+        }),
+        {
+          status: 400,
+          headers: {
+            ...WEBHOOK_CORS_HEADERS,
+            ...WEBHOOK_SANDBOX_HEADERS,
+            "Content-Type": "application/json",
+          },
+        }
+      );
+    }
+
+    const { body, bodySize, isTruncated } = readResult;
 
     const match = url.pathname.match(/^\/h\/[^/]+(.*)$/);
     const subPath = match && match[1] ? match[1] : "/";

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import net from "node:net";
 import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
+import { WebSocket as WsClient } from "ws";
 import { createZeroHookServer } from "../server/index.ts";
 import type { ServerToClientMessage } from "../shared/types.ts";
 
@@ -259,5 +261,127 @@ describe("Node standalone server integration", () => {
     assert.equal(lines[1].payload.body, '{"check":"passed"}');
 
     tab1.ws.close();
+  });
+
+  it("handles two tabs racing to open the same endpoint simultaneously (exactly 1 owner)", async () => {
+    const endpoint = "racecheck12345";
+    const [tabA, tabB] = await Promise.all([
+      connectWs(`${wsBaseUrl}/ws/${endpoint}`),
+      connectWs(`${wsBaseUrl}/ws/${endpoint}`),
+    ]);
+
+    const msgA = tabA.messages[0];
+    const msgB = tabB.messages[0];
+    assert.equal(msgA.type, "connected");
+    assert.equal(msgB.type, "connected");
+
+    const owners = [msgA.isOwner, msgB.isOwner].filter(Boolean);
+    const locked = [msgA.locked, msgB.locked].filter(Boolean);
+    assert.equal(owners.length, 1);
+    assert.equal(locked.length, 1);
+
+    tabA.ws.close();
+    tabB.ws.close();
+  });
+
+  it("recovers ownership on reconnect via claim_owner and ignores malformed WS frames", async () => {
+    const endpoint = "reconnect12345";
+    const tab1 = await connectWs(`${wsBaseUrl}/ws/${endpoint}`);
+    const init1 = tab1.messages[0];
+    assert.equal(init1.type, "connected");
+    assert.ok(init1.ownerSecret);
+
+    // Send malformed JSON frame -> server must ignore without crashing
+    tab1.ws.send("{not valid json!!!");
+
+    // Keep session alive with a second tab, then reconnect tab1 using saved ownerSecret
+    const tab2 = await connectWs(`${wsBaseUrl}/ws/${endpoint}`);
+    tab1.ws.close();
+    await new Promise((r) => setTimeout(r, 50));
+
+    const tab1Reconnected = await connectWs(`${wsBaseUrl}/ws/${endpoint}`);
+    tab1Reconnected.ws.send(
+      JSON.stringify({ type: "claim_owner", ownerSecret: init1.ownerSecret })
+    );
+    await new Promise((r) => setTimeout(r, 60));
+    assert.ok(
+      tab1Reconnected.messages.some((m) => m.type === "owner_granted")
+    );
+
+    tab1Reconnected.ws.close();
+    tab2.ws.close();
+  });
+
+  it("rejects cross-site WebSocket Origin with 403 Forbidden", async () => {
+    const statusCode = await new Promise<number>((resolve, reject) => {
+      const ws = new WsClient(`${wsBaseUrl}/ws/origincheck123`, {
+        headers: { Origin: "https://evil-phishing.example" },
+      });
+      ws.on("unexpected-response", (_req, res) => {
+        resolve(res.statusCode ?? 0);
+      });
+      ws.on("open", () => {
+        ws.close();
+        resolve(101);
+      });
+      ws.on("error", (err) => {
+        // unexpected-response fires before error on 403
+        if (!String(err).includes("403")) reject(err);
+      });
+    });
+    assert.equal(statusCode, 403);
+  });
+
+  it("does not relay aborted/incomplete request bodies as valid empty webhooks", async () => {
+    const endpoint = "abortedbody123";
+    const tab = await connectWs(`${wsBaseUrl}/ws/${endpoint}`);
+    const addr = server.address() as AddressInfo;
+
+    // Send partial HTTP body with Content-Length: 1000 and abruptly close TCP socket
+    await new Promise<void>((resolve) => {
+      const sock = net.createConnection({ host: "127.0.0.1", port: addr.port }, () => {
+        sock.write(
+          `POST /h/${endpoint} HTTP/1.1\r\nHost: 127.0.0.1:${addr.port}\r\nContent-Length: 1000\r\n\r\npartial`
+        );
+        setTimeout(() => {
+          sock.destroy();
+          resolve();
+        }, 40);
+      });
+    });
+
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(tab.messages.filter((m) => m.type === "webhook").length, 0);
+    tab.ws.close();
+  });
+
+  it("enforces global maxEndpoints cap with 503 Service Unavailable", async () => {
+    const cappedServer = createZeroHookServer({
+      maxEndpoints: 1,
+      rateLimitRpm: 0,
+    });
+    await new Promise<void>((resolve) =>
+      cappedServer.listen(0, "127.0.0.1", () => resolve())
+    );
+    const addr = cappedServer.address() as AddressInfo;
+    const cappedWsBase = `ws://127.0.0.1:${addr.port}`;
+
+    try {
+      const first = await connectWs(`${cappedWsBase}/ws/cappedfirst123`);
+      const secondStatus = await new Promise<number>((resolve) => {
+        const ws = new WsClient(`${cappedWsBase}/ws/cappedsecond12`);
+        ws.on("unexpected-response", (_req, res) =>
+          resolve(res.statusCode ?? 0)
+        );
+        ws.on("open", () => {
+          ws.close();
+          resolve(101);
+        });
+      });
+      assert.equal(secondStatus, 503);
+      first.ws.close();
+    } finally {
+      await new Promise<void>((resolve) => cappedServer.close(() => resolve()));
+    }
   });
 });

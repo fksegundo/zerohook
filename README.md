@@ -124,12 +124,16 @@ curl -s -X PUT "http://localhost:3000/api/config/<endpoint-id>" \
 
 ## Security & Privacy Design
 
-- **Zero persistence**: Payloads, headers, and auth credentials never touch a database, object store, or log file. On Cloudflare Workers, the Durable Object uses the **WebSocket Hibernation API** with `serializeAttachment()` (zero disk storage and zero idle GB-s duration cost).
-- **Private by default (Owner Token + opt-in observers)**: The first connected tab receives a session-scoped **Owner Token** (stored only in `sessionStorage`, never in the URL). If someone else opens an already active endpoint ID, access is **locked** (no payloads or config are exposed) and prompts for the Owner Token or offers one click to generate a fresh endpoint. Owners can optionally enable **read-only observers** (with redacted credentials) for live pair debugging.
+- **Zero webhook payload persistence**: Incoming webhook payloads, headers, and query parameters are **never** written to a database, object store, disk, or log file.
+  - On **Node.js / Docker**, everything (sessions, config, and relay fan-out) lives strictly in process RAM and vanishes when the last listener disconnects.
+  - On the optional **Cloudflare Workers** adapter, the Durable Object uses the **WebSocket Hibernation API** with `serializeAttachment()` so session metadata/config survives hibernation while tabs remain open (zero idle GB-s duration cost, zero webhook payload persistence; attachments are discarded when the last tab closes).
+- **Private by default (Owner Token + opt-in observers)**: The first connected tab receives a session-scoped **Owner Token** (stored only in `sessionStorage`, never in the URL). If someone opens an already active endpoint ID, access is **locked** (no payloads or config are exposed) and prompts for the Owner Token or offers one click to generate a fresh endpoint. Owners can optionally enable **read-only observers** (with redacted credentials).
+  - *Threat model note*: Because sessions are created ephemerally on first connect (*first-connector-owns-the-session*), never share an endpoint URL before opening it first — generated IDs carry ~82.7 bits of unbiased CSPRNG entropy (`36^16`), making guessing infeasible.
+- **WebSocket Origin & Backpressure Protection**: Upgrade requests validate the `Origin` header against `Host` (mitigating CSWSH), config updates are rate-limited per socket, and slow WebSocket/HTTP stream consumers exceeding the `2 MB` output buffer are disconnected to prevent memory exhaustion.
 - **Sandboxed webhook responses**: Every `/h/*` response enforces `Content-Security-Policy: sandbox`, `X-Content-Type-Options: nosniff`, and `X-Frame-Options: DENY`, and blocks `Set-Cookie`, CSP, CORS, and hop-by-hop headers to prevent same-origin phishing or cookie tossing.
 - **UI security headers**: Strict CSP (`frame-ancestors 'none'`), `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` (prevents endpoint hash leakage), and `Permissions-Policy`.
-- **Streaming body & abuse limits**: Preview truncated at `512 KB`, hard `413 Payload Too Large` reject above `2 MB`, max `50` concurrent WebSockets per endpoint, plus configurable global endpoint cap and per-IP rate limiting on Node.js.
-- **Constant-time auth**: Bearer tokens and Basic Auth credentials are verified using timing-safe comparisons; empty credentials are treated as unconfigured (never silently authorized).
+- **Streaming body & abuse limits**: Preview truncated at `512 KB`, hard `413 Payload Too Large` reject above `2 MB`, explicit `aborted` / `readError` handling (incomplete bodies are never relayed as empty webhooks), max `50` concurrent listeners per endpoint, plus bounded $O(1)$ per-IP rate limiting and global endpoint cap on Node.js.
+- **Constant-time auth**: Uses native `node:crypto.timingSafeEqual` (Node.js) and `crypto.subtle.timingSafeEqual` (Cloudflare Workers) for Bearer tokens, Basic Auth, and Owner Tokens; empty credentials are treated as unconfigured (never silently authorized).
 - **XSS-safe UI**: All JSON, XML, headers, and query values are rendered as escaped React nodes (no `dangerouslySetInnerHTML`).
 
 ## License
