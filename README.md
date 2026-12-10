@@ -44,7 +44,7 @@ Two runtime adapters are included out of the box — pick whichever fits your in
 
 | Runtime | Entrypoint | Best for |
 | --- | --- | --- |
-| **Node.js / Docker** | `server/index.mjs` + `Dockerfile` | VPS, Kubernetes, Fly.io, Railway, Render, local network, zero lock-in |
+| **Node.js / Docker** | `server/index.ts` + `Dockerfile` | VPS, Kubernetes, Fly.io, Railway, Render, local network, zero lock-in |
 | **Serverless / Edge** | `worker/index.ts` + `wrangler.jsonc` | Optional zero-ops edge deployment (e.g. Cloudflare Workers + Durable Objects) |
 
 ## Quick Start
@@ -54,23 +54,28 @@ Two runtime adapters are included out of the box — pick whichever fits your in
 Pull the multi-arch (`linux/amd64`, `linux/arm64`) image directly from GitHub Container Registry:
 
 ```bash
-docker run -p 3000:3000 ghcr.io/fksegundo/zerohook:latest
+docker run --read-only -p 3000:3000 ghcr.io/fksegundo/zerohook:latest
 ```
 
 Or build locally:
 
 ```bash
 docker build -t zerohook .
-docker run -p 3000:3000 zerohook
+docker run --read-only -p 3000:3000 zerohook
 ```
 
-Open `http://localhost:3000`. You can customize `PORT` and `HOST` via environment variables.
+Open `http://localhost:3000`. The container runs as non-root (`USER node`) with a built-in `/healthz` healthcheck and supports `--read-only` (zero disk writes).
+
+Environment variables (Node.js / Docker):
+- `PORT` (default `3000`), `HOST` (default `0.0.0.0`)
+- `TRUST_PROXY=true` (opt-in to trust `X-Forwarded-For` / `X-Forwarded-Proto` behind a reverse proxy)
+- `MAX_ENDPOINTS` (default `5000`), `RATE_LIMIT_RPM` (default `120` requests/min per IP, `0` to disable)
 
 > **Maintainers / Forks**: GitHub Actions automatically publishes multi-arch images to **GHCR** on every push to `main` and `v*.*.*` tag. To also publish to **Docker Hub**, add `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` in your repository Secrets.
 
 ### Option 2: Node.js (Standalone)
 
-Requires Node.js 18+.
+Requires Node.js 24+ (native TypeScript execution).
 
 ```bash
 npm install
@@ -98,10 +103,12 @@ npm run deploy:cloudflare
 
 ## Security & Privacy Design
 
-- **Zero persistence**: Payloads, headers, and auth credentials never touch a database, object store, or log file.
-- **Streaming body cap**: Incoming request bodies are read via streaming with a hard `512 KB` memory cap to prevent OOM abuse.
-- **Connection limits**: Capped at `50` concurrent WebSocket listeners per endpoint ID.
-- **Constant-time auth**: Bearer tokens and Basic Auth credentials are verified using timing-safe comparisons.
+- **Zero persistence**: Payloads, headers, and auth credentials never touch a database, object store, or log file. On Cloudflare Workers, the Durable Object uses the **WebSocket Hibernation API** with `serializeAttachment()` (zero disk storage and zero idle GB-s duration cost).
+- **Owner vs. Observer control**: The first connected tab receives a session-scoped `ownerSecret` (stored only in `sessionStorage`, never in the URL). Additional tabs join as read-only observers with redacted credentials and cannot reset or alter endpoint settings.
+- **Sandboxed webhook responses**: Every `/h/*` response enforces `Content-Security-Policy: sandbox`, `X-Content-Type-Options: nosniff`, and `X-Frame-Options: DENY`, and blocks `Set-Cookie`, CSP, CORS, and hop-by-hop headers to prevent same-origin phishing or cookie tossing.
+- **UI security headers**: Strict CSP (`frame-ancestors 'none'`), `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` (prevents endpoint hash leakage), and `Permissions-Policy`.
+- **Streaming body & abuse limits**: Preview truncated at `512 KB`, hard `413 Payload Too Large` reject above `2 MB`, max `50` concurrent WebSockets per endpoint, plus configurable global endpoint cap and per-IP rate limiting on Node.js.
+- **Constant-time auth**: Bearer tokens and Basic Auth credentials are verified using timing-safe comparisons; empty credentials are treated as unconfigured (never silently authorized).
 - **XSS-safe UI**: All JSON, XML, headers, and query values are rendered as escaped React nodes (no `dangerouslySetInnerHTML`).
 
 ## License

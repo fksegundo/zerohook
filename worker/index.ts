@@ -1,8 +1,7 @@
+import { ENDPOINT_ID_REGEX } from "../shared/core";
 import { WebhookHub, type Env } from "./WebhookHub";
 
 export { WebhookHub };
-
-const ENDPOINT_ID_REGEX = /^[a-zA-Z0-9_-]{6,64}$/;
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {

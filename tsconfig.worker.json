@@ -5,6 +5,7 @@
     "lib": ["ES2022"],
     "module": "ESNext",
     "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
     "types": ["@cloudflare/workers-types"],
     "skipLibCheck": true,
     "isolatedModules": true,

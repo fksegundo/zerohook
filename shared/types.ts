@@ -5,6 +5,8 @@ export interface AuthConfig {
   username: string;
   password: string;
   token: string;
+  /** True for observer tabs when credentials are configured but redacted */
+  hasCredentials?: boolean;
 }
 
 export interface CustomHeader {
@@ -52,13 +54,23 @@ export interface WebhookEvent {
 }
 
 export type ClientToServerMessage =
-  | { type: "config"; config: EndpointConfig }
+  | { type: "config"; config: EndpointConfig; ownerSecret?: string }
+  | { type: "claim_owner"; ownerSecret: string }
   | { type: "ping" };
 
 export type ServerToClientMessage =
-  | { type: "connected"; listeners: number }
+  | {
+      type: "connected";
+      listeners: number;
+      isOwner: boolean;
+      ownerSecret?: string;
+      config: EndpointConfig;
+    }
+  | { type: "owner_granted"; config: EndpointConfig }
   | { type: "listeners"; listeners: number }
+  | { type: "config_updated"; config: EndpointConfig }
   | { type: "config_ack" }
+  | { type: "error"; code: string; message: string }
   | { type: "webhook"; payload: WebhookEvent }
   | { type: "pong" };
 

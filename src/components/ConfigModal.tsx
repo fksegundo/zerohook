@@ -17,6 +17,7 @@ import { generateRandomToken } from "../utils/format";
 interface ConfigModalProps {
   open: boolean;
   onClose: () => void;
+  isOwner: boolean;
   config: EndpointConfig;
   onChangeConfig: (next: EndpointConfig) => void;
   forwardUrl: string;
@@ -36,6 +37,7 @@ const CONTENT_TYPE_PRESETS = [
 export function ConfigModal({
   open,
   onClose,
+  isOwner,
   config,
   onChangeConfig,
   forwardUrl,
@@ -157,8 +159,14 @@ export function ConfigModal({
 
         {/* Body */}
         <div className="max-h-[70vh] overflow-y-auto p-5 space-y-5">
+          {!isOwner && (tab === "response" || tab === "auth") && (
+            <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3.5 py-2.5 text-xs text-sky-200">
+              {t.observerNotice}
+            </div>
+          )}
+
           {tab === "response" && (
-            <>
+            <fieldset disabled={!isOwner} className="space-y-5 disabled:opacity-60">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
                   <label className="mb-1.5 block text-xs font-medium text-zinc-300">
@@ -308,6 +316,7 @@ export function ConfigModal({
                   value={config.response.body}
                   onChange={(e) => updateResponse({ body: e.target.value })}
                   disabled={
+                    !isOwner ||
                     config.response.statusCode === 204 ||
                     config.response.statusCode === 304
                   }
@@ -315,11 +324,11 @@ export function ConfigModal({
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-950 p-3 font-mono text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none disabled:opacity-40"
                 />
               </div>
-            </>
+            </fieldset>
           )}
 
           {tab === "auth" && (
-            <>
+            <fieldset disabled={!isOwner} className="space-y-5 disabled:opacity-60">
               <div className="grid grid-cols-3 gap-2">
                 {(
                   [
@@ -395,6 +404,11 @@ export function ConfigModal({
                       )}
                     </button>
                   </div>
+                  {isOwner && !config.auth.token.trim() && (
+                    <p className="text-[11px] text-amber-300">
+                      {t.emptyBearerWarning}
+                    </p>
+                  )}
                   <p className="text-[11px] text-zinc-500">
                     {t.bearerHintBefore}{" "}
                     <code className="text-zinc-300">
@@ -452,6 +466,13 @@ export function ConfigModal({
                       </div>
                     </div>
                   </div>
+                  {isOwner &&
+                    !config.auth.username &&
+                    !config.auth.password && (
+                      <p className="text-[11px] text-amber-300">
+                        {t.emptyBasicWarning}
+                      </p>
+                    )}
                   <p className="text-[11px] text-zinc-500">
                     {t.basicHintBefore}{" "}
                     <code className="text-zinc-300">
@@ -467,7 +488,7 @@ export function ConfigModal({
                   {t.authNoneInfo}
                 </div>
               )}
-            </>
+            </fieldset>
           )}
 
           {tab === "forward" && (

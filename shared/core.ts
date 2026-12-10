@@ -1,0 +1,411 @@
+import {
+  DEFAULT_ENDPOINT_CONFIG,
+  type EndpointConfig,
+  type WebhookEvent,
+} from "./types.ts";
+
+export const MAX_BODY_BYTES = 512 * 1024; // 512 KB preview cap in RAM
+export const MAX_HARD_BODY_BYTES = 2 * 1024 * 1024; // 2 MB hard reject (413)
+export const MAX_DELAY_MS = 5000;
+export const MAX_SOCKETS_PER_ENDPOINT = 50;
+export const ENDPOINT_ID_REGEX = /^[a-zA-Z0-9_-]{6,64}$/;
+export const VALID_HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+/**
+ * Headers blocked from user-configurable webhook responses to prevent
+ * cookie-tossing, CSP override, CORS spoofing, and hop-by-hop smuggling.
+ */
+export const BLOCKED_RESPONSE_HEADERS = new Set([
+  "host",
+  "content-length",
+  "transfer-encoding",
+  "connection",
+  "keep-alive",
+  "upgrade",
+  "set-cookie",
+  "content-security-policy",
+  "content-security-policy-report-only",
+  "x-content-type-options",
+  "x-frame-options",
+  "access-control-allow-origin",
+  "access-control-allow-methods",
+  "access-control-allow-headers",
+  "access-control-allow-credentials",
+  "strict-transport-security",
+  "clear-site-data",
+  "referrer-policy",
+  "permissions-policy",
+]);
+
+/**
+ * Security headers applied to all UI / static asset responses.
+ */
+export const UI_SECURITY_HEADERS: Record<string, string> = {
+  "Content-Security-Policy":
+    "default-src 'self'; connect-src 'self' ws: wss: http: https:; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+  "X-Frame-Options": "DENY",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+};
+
+/**
+ * Sandbox headers forced on every /h/* webhook response to neutralize
+ * arbitrary HTML/JS phishing or same-origin script execution.
+ */
+export const WEBHOOK_SANDBOX_HEADERS: Record<string, string> = {
+  "Content-Security-Policy": "sandbox",
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "no-referrer",
+};
+
+export const WEBHOOK_CORS_HEADERS: Record<string, string> = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS",
+  "Access-Control-Allow-Headers": "*",
+};
+
+export function createDefaultConfig(): EndpointConfig {
+  return {
+    auth: { ...DEFAULT_ENDPOINT_CONFIG.auth },
+    response: {
+      ...DEFAULT_ENDPOINT_CONFIG.response,
+      headers: [],
+    },
+  };
+}
+
+export function timingSafeEqual(a: string, b: string): boolean {
+  const encoder = new TextEncoder();
+  const aBytes = encoder.encode(a);
+  const bBytes = encoder.encode(b);
+  const maxLen = Math.max(aBytes.length, bBytes.length);
+  let diff = aBytes.length ^ bBytes.length;
+  for (let i = 0; i < maxLen; i++) {
+    diff |= (aBytes[i] ?? 0) ^ (bBytes[i] ?? 0);
+  }
+  return diff === 0;
+}
+
+export function encodeBase64Utf8(value: string): string {
+  const bytes = new TextEncoder().encode(value);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+export function sanitizeConfig(
+  raw: Partial<EndpointConfig> | undefined
+): EndpointConfig {
+  const authType =
+    raw?.auth?.type === "basic" || raw?.auth?.type === "bearer"
+      ? raw.auth.type
+      : "none";
+
+  const statusCode = Number(raw?.response?.statusCode);
+  const safeStatus =
+    Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 599
+      ? statusCode
+      : 200;
+
+  const delayMs = Number(raw?.response?.delayMs);
+  const safeDelay =
+    Number.isFinite(delayMs) && delayMs >= 0
+      ? Math.min(Math.round(delayMs), MAX_DELAY_MS)
+      : 0;
+
+  const headers = Array.isArray(raw?.response?.headers)
+    ? raw.response.headers
+        .filter(
+          (h): h is { key: string; value: string } =>
+            typeof h?.key === "string" &&
+            typeof h?.value === "string" &&
+            VALID_HEADER_NAME.test(h.key.trim()) &&
+            !BLOCKED_RESPONSE_HEADERS.has(h.key.trim().toLowerCase())
+        )
+        .map((h) => ({
+          key: h.key.trim(),
+          value: h.value.replace(/[\r\n]+/g, " ").slice(0, 4096),
+        }))
+        .slice(0, 30)
+    : [];
+
+  return {
+    auth: {
+      type: authType,
+      username: typeof raw?.auth?.username === "string" ? raw.auth.username : "",
+      password: typeof raw?.auth?.password === "string" ? raw.auth.password : "",
+      token: typeof raw?.auth?.token === "string" ? raw.auth.token.trim() : "",
+    },
+    response: {
+      statusCode: safeStatus,
+      contentType:
+        typeof raw?.response?.contentType === "string" &&
+        raw.response.contentType.trim().length > 0
+          ? raw.response.contentType.trim().replace(/[\r\n]+/g, "")
+          : "application/json",
+      body:
+        typeof raw?.response?.body === "string"
+          ? raw.response.body.slice(0, 64 * 1024)
+          : "",
+      headers,
+      delayMs: safeDelay,
+    },
+  };
+}
+
+/**
+ * Redacts auth secrets when broadcasting config to non-owner observer tabs.
+ */
+export function redactConfigForObserver(config: EndpointConfig): EndpointConfig {
+  const hasCredentials =
+    (config.auth.type === "bearer" && config.auth.token.length > 0) ||
+    (config.auth.type === "basic" &&
+      (config.auth.username.length > 0 || config.auth.password.length > 0));
+
+  return {
+    auth: {
+      type: config.auth.type,
+      username: config.auth.type === "basic" ? config.auth.username : "",
+      password: "",
+      token: "",
+      hasCredentials,
+    },
+    response: {
+      ...config.response,
+      headers: config.response.headers.map((h) => ({ ...h })),
+    },
+  };
+}
+
+/**
+ * Validates incoming Authorization header against endpoint auth config.
+ * Empty Bearer token or empty Basic credentials are treated as unconfigured ("none")
+ * to avoid a false sense of protection.
+ */
+export function checkAuth(
+  config: EndpointConfig,
+  authHeader: string | null
+): "none" | "authorized" | "unauthorized" {
+  const { type, username, password, token } = config.auth;
+  if (type === "none") return "none";
+
+  if (type === "bearer") {
+    if (!token) return "none";
+    if (!authHeader || !authHeader.startsWith("Bearer ")) return "unauthorized";
+    const provided = authHeader.slice(7).trim();
+    return timingSafeEqual(provided, token) ? "authorized" : "unauthorized";
+  }
+
+  if (type === "basic") {
+    if (!username && !password) return "none";
+    if (!authHeader || !authHeader.startsWith("Basic ")) return "unauthorized";
+    const provided = authHeader.slice(6).trim();
+    const expected = encodeBase64Utf8(`${username}:${password}`);
+    return timingSafeEqual(provided, expected) ? "authorized" : "unauthorized";
+  }
+
+  return "none";
+}
+
+export interface BuildWebhookOutcomeInput {
+  method: string;
+  url: string;
+  path: string;
+  query: Record<string, string>;
+  headers: Record<string, string>;
+  body: string;
+  bodySize: number;
+  isTruncated: boolean;
+  clientIp: string;
+  country: string | null;
+  config: EndpointConfig;
+  activeListeners: number;
+}
+
+export interface BuildWebhookOutcomeResult {
+  event: WebhookEvent;
+  statusCode: number;
+  responseHeaders: Record<string, string>;
+  responseBody: string;
+  delayMs: number;
+}
+
+export function buildWebhookOutcome(
+  input: BuildWebhookOutcomeInput
+): BuildWebhookOutcomeResult {
+  const method = input.method.toUpperCase();
+  const authStatus =
+    method === "OPTIONS"
+      ? "none"
+      : checkAuth(input.config, input.headers["authorization"] || null);
+
+  const listenerHeaders: Record<string, string> = {
+    "X-ZeroHook-Listeners": String(input.activeListeners),
+    ...(input.activeListeners === 0
+      ? {
+          "X-ZeroHook-Warning":
+            "No active listeners connected; payload was not delivered",
+        }
+      : {}),
+  };
+
+  let statusCode: number;
+  let responseHeaders: Record<string, string>;
+  let responseBody: string;
+  let responseContentType: string;
+  let appliedDelay = 0;
+
+  if (authStatus === "unauthorized") {
+    statusCode = 401;
+    responseContentType = "application/json";
+    responseBody = JSON.stringify({ error: "Unauthorized" });
+    responseHeaders = {
+      ...WEBHOOK_CORS_HEADERS,
+      ...WEBHOOK_SANDBOX_HEADERS,
+      ...listenerHeaders,
+      "Content-Type": responseContentType,
+      ...(input.config.auth.type === "basic"
+        ? { "WWW-Authenticate": 'Basic realm="ZeroHook"' }
+        : {}),
+    };
+  } else {
+    statusCode = input.config.response.statusCode;
+    responseContentType = input.config.response.contentType;
+    responseBody =
+      statusCode === 204 || statusCode === 304 || method === "HEAD"
+        ? ""
+        : input.config.response.body;
+    appliedDelay = input.config.response.delayMs;
+
+    responseHeaders = {
+      ...WEBHOOK_CORS_HEADERS,
+      "Content-Type": responseContentType,
+    };
+
+    for (const h of input.config.response.headers) {
+      const key = h.key.trim();
+      if (
+        key &&
+        VALID_HEADER_NAME.test(key) &&
+        !BLOCKED_RESPONSE_HEADERS.has(key.toLowerCase())
+      ) {
+        responseHeaders[key] = h.value;
+      }
+    }
+
+    // Force security sandbox & listener headers last so user headers cannot override them
+    Object.assign(responseHeaders, WEBHOOK_SANDBOX_HEADERS, listenerHeaders);
+  }
+
+  const event: WebhookEvent = {
+    id: crypto.randomUUID(),
+    timestamp: new Date().toISOString(),
+    method,
+    url: input.url,
+    path: input.path,
+    query: input.query,
+    headers: input.headers,
+    body: input.body,
+    bodySize: input.bodySize,
+    isTruncated: input.isTruncated,
+    contentType: input.headers["content-type"] || "",
+    clientIp: input.clientIp,
+    country: input.country,
+    authStatus,
+    responseSent: {
+      statusCode,
+      contentType: responseContentType,
+      headers: responseHeaders,
+      body: responseBody,
+      delayMs: appliedDelay,
+    },
+  };
+
+  return {
+    event,
+    statusCode,
+    responseHeaders,
+    responseBody,
+    delayMs: appliedDelay,
+  };
+}
+
+export async function readWebStreamWithLimit(
+  request: Request,
+  maxBytes = MAX_BODY_BYTES,
+  hardMaxBytes = MAX_HARD_BODY_BYTES
+): Promise<{
+  body: string;
+  bodySize: number;
+  isTruncated: boolean;
+  tooLarge: boolean;
+}> {
+  const method = request.method.toUpperCase();
+  if (method === "GET" || method === "HEAD" || !request.body) {
+    return { body: "", bodySize: 0, isTruncated: false, tooLarge: false };
+  }
+
+  const declaredLen = Number(request.headers.get("content-length"));
+  if (Number.isFinite(declaredLen) && declaredLen > hardMaxBytes) {
+    try {
+      await request.body.cancel();
+    } catch {
+      // Ignore cancel error
+    }
+    return { body: "", bodySize: declaredLen, isTruncated: true, tooLarge: true };
+  }
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let collected = 0;
+  let totalRead = 0;
+  let isTruncated = false;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+
+      totalRead += value.byteLength;
+      if (totalRead > hardMaxBytes) {
+        await reader.cancel();
+        return { body: "", bodySize: totalRead, isTruncated: true, tooLarge: true };
+      }
+
+      if (collected < maxBytes) {
+        const remaining = maxBytes - collected;
+        if (value.byteLength <= remaining) {
+          chunks.push(value);
+          collected += value.byteLength;
+        } else {
+          chunks.push(value.subarray(0, remaining));
+          collected += remaining;
+          isTruncated = true;
+        }
+      } else {
+        isTruncated = true;
+      }
+    }
+  } catch {
+    // Stream aborted
+  }
+
+  const combined = new Uint8Array(collected);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  return {
+    body: collected > 0 ? new TextDecoder().decode(combined) : "",
+    bodySize: totalRead,
+    isTruncated,
+    tooLarge: false,
+  };
+}

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   Check,
   Code2,
@@ -39,17 +39,11 @@ export function RequestDetail({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const [showReplay, setShowReplay] = useState(false);
-  const [replayUrl, setReplayUrl] = useState(defaultForwardUrl);
+  const [customReplayUrl, setCustomReplayUrl] = useState<string | null>(null);
   const [replaying, setReplaying] = useState(false);
   const [replayResult, setReplayResult] = useState<ReplayResult | null>(null);
 
-  useEffect(() => {
-    setReplayResult(null);
-  }, [event.id]);
-
-  useEffect(() => {
-    setReplayUrl(defaultForwardUrl);
-  }, [defaultForwardUrl]);
+  const replayUrl = customReplayUrl ?? defaultForwardUrl;
 
   const copyText = async (text: string, key: string) => {
     try {
@@ -170,7 +164,7 @@ export function RequestDetail({
               <input
                 type="url"
                 value={replayUrl}
-                onChange={(e) => setReplayUrl(e.target.value)}
+                onChange={(e) => setCustomReplayUrl(e.target.value)}
                 placeholder="http://localhost:3000/webhook"
                 className="flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 font-mono text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
               />

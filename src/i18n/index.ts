@@ -121,6 +121,13 @@ const translations = {
     corsTipAfter: ". If CORS is not enabled, use",
     corsTipEnd: "on any request.",
     done: "Done",
+    observerBadge: "Observer",
+    observerNotice:
+      "Read-only observer mode: only the endpoint owner tab can change HTTP response and authentication settings.",
+    emptyBearerWarning:
+      "Enter or generate a token to activate Bearer authentication (an empty token leaves the endpoint public).",
+    emptyBasicWarning:
+      "Enter a username or password to activate Basic Auth (empty credentials leave the endpoint public).",
   },
   "pt-BR": {
     zeroStorageBadge: "0% Storage",
@@ -240,6 +247,13 @@ const translations = {
     corsTipAfter: ". Se não tiver CORS liberado, você pode usar o botão",
     corsTipEnd: "em qualquer requisição.",
     done: "Pronto",
+    observerBadge: "Observador",
+    observerNotice:
+      "Modo observador (somente leitura): apenas a aba dona deste endpoint pode alterar resposta HTTP e autenticação.",
+    emptyBearerWarning:
+      "Informe ou gere um token para ativar a autenticação Bearer (token vazio mantém o endpoint público).",
+    emptyBasicWarning:
+      "Informe usuário ou senha para ativar Basic Auth (credenciais vazias mantêm o endpoint público).",
   },
 } as const;
 

@@ -2,11 +2,16 @@ import type { EndpointConfig, WebhookEvent } from "../../shared/types";
 
 export function generateEndpointId(): string {
   const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
+  const maxUnbiased = Math.floor(256 / alphabet.length) * alphabet.length; // 252
+  const buf = new Uint8Array(32);
   let out = "";
-  for (let i = 0; i < bytes.length; i++) {
-    out += alphabet[bytes[i] % alphabet.length];
+  while (out.length < 16) {
+    crypto.getRandomValues(buf);
+    for (let i = 0; i < buf.length && out.length < 16; i++) {
+      if (buf[i] < maxUnbiased) {
+        out += alphabet[buf[i] % alphabet.length];
+      }
+    }
   }
   return out;
 }

@@ -44,7 +44,7 @@ Dois adaptadores prontos estão incluídos — escolha o que fizer mais sentido 
 
 | Runtime | Entrada | Ideal para |
 | --- | --- | --- |
-| **Node.js / Docker** | `server/index.mjs` + `Dockerfile` | VPS, Kubernetes, Fly.io, Railway, Render, rede local, zero lock-in |
+| **Node.js / Docker** | `server/index.ts` + `Dockerfile` | VPS, Kubernetes, Fly.io, Railway, Render, rede local, zero lock-in |
 | **Serverless / Edge** | `worker/index.ts` + `wrangler.jsonc` | Deploy edge opcional sem servidor para gerenciar (ex: Cloudflare Workers + Durable Objects) |
 
 ## Como usar
@@ -54,23 +54,28 @@ Dois adaptadores prontos estão incluídos — escolha o que fizer mais sentido 
 Execute direto da imagem multi-arch (`linux/amd64`, `linux/arm64`) publicada no GitHub Container Registry:
 
 ```bash
-docker run -p 3000:3000 ghcr.io/fksegundo/zerohook:latest
+docker run --read-only -p 3000:3000 ghcr.io/fksegundo/zerohook:latest
 ```
 
 Ou faça o build localmente:
 
 ```bash
 docker build -t zerohook .
-docker run -p 3000:3000 zerohook
+docker run --read-only -p 3000:3000 zerohook
 ```
 
-Acesse `http://localhost:3000`. As variáveis `PORT` e `HOST` são configuráveis.
+Acesse `http://localhost:3000`. O container roda sem privilégios de root (`USER node`), possui `HEALTHCHECK` em `/healthz` e funciona com `--read-only` (zero escrita em disco).
+
+Variáveis de ambiente (Node.js / Docker):
+- `PORT` (padrão `3000`), `HOST` (padrão `0.0.0.0`)
+- `TRUST_PROXY=true` (opt-in para confiar em `X-Forwarded-For` / `X-Forwarded-Proto` atrás de proxy reverso)
+- `MAX_ENDPOINTS` (padrão `5000`), `RATE_LIMIT_RPM` (padrão `120` req/min por IP, `0` para desativar)
 
 > **Mantenedores / Forks**: o GitHub Actions publica automaticamente imagens multi-arch no **GHCR** a cada push na `main` e tag `v*.*.*`. Para publicar também no **Docker Hub**, basta configurar os secrets `DOCKERHUB_USERNAME` e `DOCKERHUB_TOKEN` no repositório.
 
 ### Opção 2: Node.js (Standalone)
 
-Requer Node.js 18+.
+Requer Node.js 24+ (execução nativa de TypeScript).
 
 ```bash
 npm install
@@ -98,10 +103,12 @@ npm run deploy:cloudflare
 
 ## Segurança e Privacidade
 
-- **Zero persistência**: payloads, headers e credenciais nunca tocam banco de dados, disco ou logs.
-- **Limite em streaming**: o body das requisições é lido em streaming com teto rígido de `512 KB` para evitar abuso de memória (OOM).
-- **Limite de conexões**: máximo de `50` listeners WebSocket simultâneos por endpoint ID.
-- **Auth em tempo constante**: Bearer tokens e Basic Auth validados com comparação `timing-safe`.
+- **Zero persistência**: payloads, headers e credenciais nunca tocam banco de dados, disco ou logs. Na Cloudflare Workers, o Durable Object usa a **WebSocket Hibernation API** com `serializeAttachment()` (zero disco e zero custo de duração GB-s enquanto ocioso).
+- **Controle de Dono vs. Observador**: a primeira aba conectada recebe um `ownerSecret` de sessão (guardado apenas em `sessionStorage`, nunca na URL). Abas extras entram como observadoras somente leitura com credenciais mascaradas e não podem resetar nem alterar a configuração.
+- **Respostas de webhook isoladas (sandbox)**: toda resposta em `/h/*` força `Content-Security-Policy: sandbox`, `X-Content-Type-Options: nosniff` e `X-Frame-Options: DENY`, além de bloquear `Set-Cookie`, CSP, CORS e headers hop-by-hop contra phishing na mesma origem.
+- **Headers de segurança na UI**: CSP restritivo (`frame-ancestors 'none'`), `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` (impede vazamento do ID no hash) e `Permissions-Policy`.
+- **Limites contra abuso**: preview truncado em `512 KB`, rejeição rígida `413 Payload Too Large` acima de `2 MB`, máximo de `50` WebSockets simultâneos por endpoint, além de teto global de endpoints e rate limit por IP no Node.js.
+- **Auth em tempo constante**: Bearer tokens e Basic Auth validados com comparação `timing-safe`; credenciais vazias são tratadas como sem autenticação.
 - **UI protegida contra XSS**: JSON, XML, headers e query params são renderizados como nós React escapados (sem `dangerouslySetInnerHTML`).
 
 ## Licença

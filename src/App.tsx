@@ -79,6 +79,7 @@ export default function App() {
   const [config, setConfig] = useState<EndpointConfig>(() =>
     structuredClone(DEFAULT_ENDPOINT_CONFIG)
   );
+  const [isOwner, setIsOwner] = useState<boolean>(true);
   const [configOpen, setConfigOpen] = useState(false);
 
   // Forwarding settings (kept only in memory)
@@ -111,20 +112,26 @@ export default function App() {
   const [copiedCurl, setCopiedCurl] = useState(false);
   const [sendingTest, setSendingTest] = useState(false);
   const [testSentFeedback, setTestSentFeedback] = useState(false);
-  const [nowTick, setNowTick] = useState(Date.now());
+  const [nowTick, setNowTick] = useState(() => Date.now());
 
   const wsRef = useRef<WebSocket | null>(null);
   const configRef = useRef(config);
+  const ownerSecretRef = useRef<string | null>(null);
+  const hasUserEditedConfigRef = useRef(false);
   const notificationsRef = useRef(notificationsEnabled);
   const soundRef = useRef(soundEnabled);
   const autoForwardRef = useRef(autoForward);
   const forwardUrlRef = useRef(forwardUrl);
 
-  configRef.current = config;
-  notificationsRef.current = notificationsEnabled;
-  soundRef.current = soundEnabled;
-  autoForwardRef.current = autoForward;
-  forwardUrlRef.current = forwardUrl;
+  useEffect(() => {
+    configRef.current = config;
+    notificationsRef.current = notificationsEnabled;
+    soundRef.current = soundEnabled;
+    autoForwardRef.current = autoForward;
+    forwardUrlRef.current = forwardUrl;
+  }, [config, notificationsEnabled, soundEnabled, autoForward, forwardUrl]);
+
+  const ownerStorageKey = `zerohook_owner_${endpointId}`;
 
   const webhookUrl = `${window.location.origin}/h/${endpointId}`;
 
@@ -152,16 +159,28 @@ export default function App() {
   const sendConfigOverWs = useCallback(
     (ws: WebSocket | null, cfg: EndpointConfig) => {
       if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: "config", config: cfg }));
+        ws.send(
+          JSON.stringify({
+            type: "config",
+            config: cfg,
+            ...(ownerSecretRef.current
+              ? { ownerSecret: ownerSecretRef.current }
+              : {}),
+          })
+        );
       }
     },
     []
   );
 
-  // Push config updates to relay RAM whenever config changes
-  useEffect(() => {
-    sendConfigOverWs(wsRef.current, config);
-  }, [config, sendConfigOverWs]);
+  const handleChangeConfig = useCallback(
+    (next: EndpointConfig) => {
+      hasUserEditedConfigRef.current = true;
+      setConfig(next);
+      sendConfigOverWs(wsRef.current, next);
+    },
+    [sendConfigOverWs]
+  );
 
   // WebSocket connection lifecycle
   useEffect(() => {
@@ -183,7 +202,6 @@ export default function App() {
       ws.addEventListener("open", () => {
         reconnectAttempt = 0;
         setConnectionState("connected");
-        sendConfigOverWs(ws, configRef.current);
 
         pingTimer = setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) {
@@ -196,7 +214,48 @@ export default function App() {
         if (typeof ev.data !== "string") return;
         try {
           const msg = JSON.parse(ev.data) as ServerToClientMessage;
-          if (msg.type === "connected" || msg.type === "listeners") {
+          if (msg.type === "connected") {
+            setListeners(msg.listeners);
+            if (msg.isOwner && msg.ownerSecret) {
+              ownerSecretRef.current = msg.ownerSecret;
+              setIsOwner(true);
+              try {
+                sessionStorage.setItem(ownerStorageKey, msg.ownerSecret);
+              } catch {
+                // Ignore storage errors
+              }
+              if (hasUserEditedConfigRef.current) {
+                sendConfigOverWs(ws, configRef.current);
+              } else {
+                setConfig(msg.config);
+              }
+            } else {
+              setIsOwner(false);
+              setConfig(msg.config);
+              let savedSecret: string | null = ownerSecretRef.current;
+              if (!savedSecret) {
+                try {
+                  savedSecret = sessionStorage.getItem(ownerStorageKey);
+                } catch {
+                  savedSecret = null;
+                }
+              }
+              if (savedSecret) {
+                ownerSecretRef.current = savedSecret;
+                ws.send(
+                  JSON.stringify({
+                    type: "claim_owner",
+                    ownerSecret: savedSecret,
+                  })
+                );
+              }
+            }
+          } else if (msg.type === "owner_granted") {
+            setIsOwner(true);
+            setConfig(msg.config);
+          } else if (msg.type === "config_updated") {
+            setConfig(msg.config);
+          } else if (msg.type === "listeners") {
             setListeners(msg.listeners);
           } else if (msg.type === "webhook") {
             const event = msg.payload;
@@ -282,7 +341,7 @@ export default function App() {
       wsRef.current?.close();
       wsRef.current = null;
     };
-  }, [endpointId, sendConfigOverWs]);
+  }, [endpointId, ownerStorageKey, sendConfigOverWs]);
 
   const handleToggleNotifications = async () => {
     if (notificationPermission === "unsupported") return;
@@ -313,6 +372,10 @@ export default function App() {
   const handleNewEndpoint = () => {
     const nextId = generateEndpointId();
     window.history.replaceState(null, "", `#/${nextId}`);
+    ownerSecretRef.current = null;
+    hasUserEditedConfigRef.current = false;
+    setIsOwner(true);
+    setConfig(structuredClone(DEFAULT_ENDPOINT_CONFIG));
     setEndpointId(nextId);
     setEvents([]);
     setSelectedId(null);
@@ -464,6 +527,11 @@ export default function App() {
                   <span className="hidden rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300 sm:inline-flex">
                     {t.zeroStorageBadge}
                   </span>
+                  {!isOwner && (
+                    <span className="rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[10px] font-medium text-sky-300">
+                      {t.observerBadge}
+                    </span>
+                  )}
                 </div>
                 <div className="flex items-center gap-1.5 text-[11px] text-zinc-500">
                   {connectionState === "connected" ? (
@@ -792,6 +860,7 @@ export default function App() {
           <main className="min-w-0 flex-1 overflow-hidden bg-zinc-950">
             {selectedEvent ? (
               <RequestDetail
+                key={selectedEvent.id}
                 event={selectedEvent}
                 defaultForwardUrl={forwardUrl}
               />
@@ -872,8 +941,9 @@ export default function App() {
         <ConfigModal
           open={configOpen}
           onClose={() => setConfigOpen(false)}
+          isOwner={isOwner}
           config={config}
-          onChangeConfig={setConfig}
+          onChangeConfig={handleChangeConfig}
           forwardUrl={forwardUrl}
           onChangeForwardUrl={setForwardUrl}
           autoForward={autoForward}

@@ -1,0 +1,152 @@
+import assert from "node:assert/strict";
+import type { AddressInfo } from "node:net";
+import { after, before, describe, it } from "node:test";
+import { createZeroHookServer } from "../server/index.ts";
+import type { ServerToClientMessage } from "../shared/types.ts";
+
+function connectWs(
+  url: string
+): Promise<{ ws: WebSocket; messages: ServerToClientMessage[] }> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url);
+    const messages: ServerToClientMessage[] = [];
+    ws.addEventListener("message", (ev) => {
+      const msg = JSON.parse(String(ev.data)) as ServerToClientMessage;
+      messages.push(msg);
+      if (msg.type === "connected") {
+        resolve({ ws, messages });
+      }
+    });
+    ws.addEventListener("error", reject);
+  });
+}
+
+describe("Node standalone server integration", () => {
+  const server = createZeroHookServer({
+    rateLimitRpm: 0, // disable rate limit for fast test suite
+    trustProxy: false,
+  });
+  let baseUrl = "";
+  let wsBaseUrl = "";
+
+  before(async () => {
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+    const addr = server.address() as AddressInfo;
+    baseUrl = `http://127.0.0.1:${addr.port}`;
+    wsBaseUrl = `ws://127.0.0.1:${addr.port}`;
+  });
+
+  after(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  it("exposes /healthz and UI security headers", async () => {
+    const health = await fetch(`${baseUrl}/healthz`);
+    assert.equal(health.status, 200);
+    assert.deepEqual(await health.json(), { ok: true });
+
+    const root = await fetch(`${baseUrl}/`);
+    assert.equal(root.headers.get("x-frame-options"), "DENY");
+    assert.equal(root.headers.get("referrer-policy"), "no-referrer");
+    assert.equal(root.headers.get("x-content-type-options"), "nosniff");
+    assert.ok(root.headers.get("content-security-policy")?.includes("frame-ancestors 'none'"));
+  });
+
+  it("warns via header when no listeners are connected", async () => {
+    const res = await fetch(`${baseUrl}/h/nolisteners123`, {
+      method: "POST",
+      body: "{}",
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("x-zerohook-listeners"), "0");
+    assert.ok(res.headers.get("x-zerohook-warning"));
+    assert.equal(res.headers.get("content-security-policy"), "sandbox");
+  });
+
+  it("enforces ownerSecret and prevents a second observer tab from resetting auth", async () => {
+    const endpoint = "ownercheck1234";
+
+    // Tab 1 (Owner) connects
+    const tab1 = await connectWs(`${wsBaseUrl}/ws/${endpoint}`);
+    const firstMsg = tab1.messages[0];
+    assert.equal(firstMsg.type, "connected");
+    assert.equal(firstMsg.isOwner, true);
+    assert.ok(firstMsg.ownerSecret);
+
+    // Owner configures Bearer auth
+    tab1.ws.send(
+      JSON.stringify({
+        type: "config",
+        ownerSecret: firstMsg.ownerSecret,
+        config: {
+          auth: { type: "bearer", username: "", password: "", token: "topsecret" },
+          response: {
+            statusCode: 201,
+            contentType: "application/json",
+            body: '{"ok":true}',
+            headers: [{ key: "Set-Cookie", value: "evil=1" }],
+            delayMs: 0,
+          },
+        },
+      })
+    );
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Tab 2 (Observer) connects — should receive current config (redacted), NOT reset auth
+    const tab2 = await connectWs(`${wsBaseUrl}/ws/${endpoint}`);
+    const tab2Init = tab2.messages[0];
+    assert.equal(tab2Init.type, "connected");
+    assert.equal(tab2Init.isOwner, false);
+    assert.equal(tab2Init.config.auth.type, "bearer");
+    assert.equal(tab2Init.config.auth.token, "");
+    assert.equal(tab2Init.config.auth.hasCredentials, true);
+
+    // Observer tries to disable auth -> must be rejected with FORBIDDEN
+    tab2.ws.send(
+      JSON.stringify({
+        type: "config",
+        config: {
+          auth: { type: "none", username: "", password: "", token: "" },
+          response: {
+            statusCode: 200,
+            contentType: "application/json",
+            body: "{}",
+            headers: [],
+            delayMs: 0,
+          },
+        },
+      })
+    );
+    await new Promise((r) => setTimeout(r, 80));
+    assert.ok(
+      tab2.messages.some((m) => m.type === "error" && m.code === "FORBIDDEN")
+    );
+
+    // Verify Bearer auth is STILL active and Set-Cookie was stripped
+    const res401 = await fetch(`${baseUrl}/h/${endpoint}`, { method: "POST" });
+    assert.equal(res401.status, 401);
+
+    const res201 = await fetch(`${baseUrl}/h/${endpoint}`, {
+      method: "POST",
+      headers: { Authorization: "Bearer topsecret" },
+    });
+    assert.equal(res201.status, 201);
+    assert.equal(res201.headers.get("set-cookie"), null);
+    assert.equal(res201.headers.get("content-security-policy"), "sandbox");
+    assert.equal(res201.headers.get("x-zerohook-listeners"), "2");
+
+    tab1.ws.close();
+    tab2.ws.close();
+  });
+
+  it("rejects payloads over 2 MB with 413 Payload Too Large", async () => {
+    const bigPayload = "a".repeat(2 * 1024 * 1024 + 1024);
+    const res = await fetch(`${baseUrl}/h/bigpayload1234`, {
+      method: "POST",
+      body: bigPayload,
+    });
+    assert.equal(res.status, 413);
+  });
+});
