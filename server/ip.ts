@@ -58,13 +58,35 @@ function expandIpv6(ip: string): string[] | null {
 
 /**
  * Normalizes an IP address into a rate-limit / quota bucket key:
+ * - Strips ephemeral source ports some proxies append to X-Forwarded-For
+ *   (`203.0.113.5:54321`, `[2001:db8::1]:54321`) so each TCP connection
+ *   cannot mint a brand-new bucket and bypass rate limits entirely.
  * - Unwraps IPv4-mapped IPv6 addresses (`::ffff:1.2.3.4` -> `1.2.3.4`)
- * - Normalizes IPv6 addresses to their `/64` prefix so rotating host bits
- *   within a residential/VPS `/64` allocation cannot bypass IP quotas.
+ * - Normalizes IPv6 addresses to their `/48` prefix so rotating host bits
+ *   within residential/VPS `/56`–`/64` allocations cannot bypass IP quotas
+ *   or exhaust the rate limiter's bounded key space.
  */
 export function normalizeIpKey(ip: string): string {
-  const trimmed = ip.trim().toLowerCase();
+  let trimmed = ip.trim().toLowerCase();
   if (!trimmed) return "unknown";
+
+  // Bracketed IPv6 with optional port: [2001:db8::1]:54321 -> 2001:db8::1
+  if (trimmed.startsWith("[")) {
+    const end = trimmed.indexOf("]");
+    if (end > 0) {
+      trimmed = trimmed.slice(1, end);
+    }
+  } else {
+    // IPv4 with port has exactly one colon followed by digits
+    const colonCount = (trimmed.match(/:/g) || []).length;
+    if (colonCount === 1) {
+      const host = trimmed.slice(0, trimmed.indexOf(":"));
+      const port = trimmed.slice(trimmed.indexOf(":") + 1);
+      if (/^\d+$/.test(port) && host.includes(".")) {
+        trimmed = host;
+      }
+    }
+  }
 
   // IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1)
   if (trimmed.startsWith("::ffff:") && trimmed.includes(".")) {
@@ -74,7 +96,7 @@ export function normalizeIpKey(ip: string): string {
   if (trimmed.includes(":")) {
     const groups = expandIpv6(trimmed);
     if (groups) {
-      return `${groups.slice(0, 4).join(":")}::/64`;
+      return `${groups.slice(0, 3).join(":")}::/48`;
     }
   }
 

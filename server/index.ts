@@ -12,6 +12,8 @@ import {
   MAX_BODY_BYTES,
   MAX_HARD_BODY_BYTES,
   MAX_WS_BUFFERED_BYTES,
+  OWNER_RECONNECT_GRACE_MS,
+  parseIncomingUrl,
   parseStreamOptions,
   sanitizeConfig,
   setTimingSafeEqualImpl,
@@ -65,6 +67,8 @@ export interface ZeroHookServerOptions {
   trustedProxyHops?: number;
   heartbeatIntervalMs?: number;
   maxWsBufferedBytes?: number;
+  /** Grace period before destroying sessions kept alive only by locked sockets */
+  ownerReconnectGraceMs?: number;
 }
 
 function readNodeBodyWithLimit(
@@ -211,6 +215,8 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
   const heartbeatIntervalMs = options.heartbeatIntervalMs ?? 30_000;
   const maxWsBufferedBytes =
     options.maxWsBufferedBytes ?? MAX_WS_BUFFERED_BYTES;
+  const ownerReconnectGraceMs =
+    options.ownerReconnectGraceMs ?? OWNER_RECONNECT_GRACE_MS;
 
   const hubs = new HubManager(
     maxEndpoints,
@@ -393,7 +399,10 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
       if (keepAliveTimer) clearInterval(keepAliveTimer);
       activeHub.streams.delete(listener);
       hubs.cleanupHubIfEmpty(id, activeHub);
-      if (hubs.get(id)) hubs.broadcastActiveCount(id, activeHub);
+      if (hubs.get(id)) {
+        hubs.reconcileSessionLifecycle(id, activeHub, ownerReconnectGraceMs);
+        hubs.broadcastActiveCount(id, activeHub);
+      }
       if (!res.writableEnded) res.end();
     };
 
@@ -415,6 +424,7 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
     };
 
     activeHub.streams.add(listener);
+    hubs.reconcileSessionLifecycle(id, activeHub, ownerReconnectGraceMs);
     const totalActive = hubs.countActiveListeners(activeHub);
 
     listener.write(
@@ -499,8 +509,16 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
 
     const readResult = await readNodeBodyWithLimit(req, 64 * 1024, 128 * 1024);
     if (readResult.status === "tooLarge") {
-      res.writeHead(413, { ...API_HEADERS, "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: "Config payload too large" }));
+      // Close the connection: leftover unread body bytes would otherwise be
+      // parsed as the start of the next request on keep-alive connections
+      res.writeHead(413, {
+        ...API_HEADERS,
+        "Content-Type": "application/json",
+        Connection: "close",
+      });
+      res.end(JSON.stringify({ error: "Config payload too large" }), () => {
+        req.socket.end();
+      });
       return;
     }
     if (readResult.status !== "completed") {
@@ -594,12 +612,14 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
     const match = url.pathname.match(/^\/h\/[^/]+(.*)$/);
     const subPath = match && match[1] ? match[1] : "/";
 
-    const query: Record<string, string> = {};
+    // Prototype-less dictionaries: keys like `__proto__` must never
+    // interact with Object.prototype when populated from client input
+    const query = Object.create(null) as Record<string, string>;
     url.searchParams.forEach((v, k) => {
       query[k] = v;
     });
 
-    const headers: Record<string, string> = {};
+    const headers = Object.create(null) as Record<string, string>;
     for (const [k, v] of Object.entries(req.headers)) {
       if (v !== undefined) {
         headers[k.toLowerCase()] = Array.isArray(v) ? v.join(", ") : v;
@@ -633,6 +653,7 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
 
     const noBody =
       outcome.statusCode === 204 ||
+      outcome.statusCode === 205 ||
       outcome.statusCode === 304 ||
       (req.method || "GET").toUpperCase() === "HEAD";
 
@@ -640,33 +661,69 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
     res.end(noBody ? undefined : outcome.responseBody);
   }
 
-  const server = http.createServer(async (req, res) => {
-    const hostHeader = req.headers.host || "localhost";
-    const url = new URL(req.url || "/", `${getProto(req)}://${hostHeader}`);
+  const server = http.createServer(
+    {
+      // Explicit timeouts: slowloris-style dribbled headers/bodies must not
+      // keep connections (and memory) occupied forever
+      headersTimeout: 15_000,
+      requestTimeout: 30_000,
+      keepAliveTimeout: 5_000,
+    },
+    (req, res) => {
+      // Wrap the whole handler: a rejected promise inside an http.Server
+      // callback becomes an unhandledRejection and kills the Node.js process
+      void (async () => {
+        const url = parseIncomingUrl(req.url, getProto(req), req.headers.host);
+        if (!url) {
+          res.writeHead(400, {
+            ...API_HEADERS,
+            "Content-Type": "application/json",
+            Connection: "close",
+          });
+          res.end(JSON.stringify({ error: "Bad Request" }), () => {
+            req.socket.end();
+          });
+          return;
+        }
 
-    if (url.pathname === "/healthz") {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true }));
-      return;
+        if (url.pathname === "/healthz") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: true }));
+          return;
+        }
+
+        if (url.pathname.startsWith("/api/stream/")) {
+          handleApiStream(req, res, url);
+          return;
+        }
+
+        if (url.pathname.startsWith("/api/config/")) {
+          await handleApiConfig(req, res, url);
+          return;
+        }
+
+        if (url.pathname.startsWith("/h/")) {
+          await handleWebhook(req, res, url);
+          return;
+        }
+
+        serveStatic(res, url.pathname);
+      })().catch(() => {
+        if (!res.writableEnded) {
+          try {
+            res.writeHead(500, {
+              ...API_HEADERS,
+              "Content-Type": "application/json",
+              Connection: "close",
+            });
+            res.end(JSON.stringify({ error: "Internal Server Error" }));
+          } catch {
+            // Socket already gone
+          }
+        }
+      });
     }
-
-    if (url.pathname.startsWith("/api/stream/")) {
-      handleApiStream(req, res, url);
-      return;
-    }
-
-    if (url.pathname.startsWith("/api/config/")) {
-      await handleApiConfig(req, res, url);
-      return;
-    }
-
-    if (url.pathname.startsWith("/h/")) {
-      await handleWebhook(req, res, url);
-      return;
-    }
-
-    serveStatic(res, url.pathname);
-  });
+  );
 
   server.on("close", () => {
     webhookLimiter.close();
@@ -679,7 +736,8 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
     hubs,
     sessionLimiter,
     getRateLimitKey,
-    heartbeatIntervalMs
+    heartbeatIntervalMs,
+    ownerReconnectGraceMs
   );
 
   return server;

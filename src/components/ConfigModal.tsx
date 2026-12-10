@@ -223,7 +223,7 @@ export function ConfigModal({
                   </label>
                   <input
                     type="number"
-                    min={100}
+                    min={200}
                     max={599}
                     value={config.response.statusCode}
                     onChange={(e) =>
@@ -653,6 +653,12 @@ export function ConfigModal({
                   </p>
                 </div>
               </label>
+
+              {autoForward && config.auth.type === "none" && (
+                <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-[11px] leading-relaxed text-rose-200">
+                  {t.autoForwardNoAuthWarning}
+                </div>
+              )}
 
               <div className="rounded-lg border border-amber-500/20 bg-amber-500/5 p-3.5 text-[11px] leading-relaxed text-amber-200/80">
                 <strong className="font-semibold text-amber-200">

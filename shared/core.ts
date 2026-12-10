@@ -17,6 +17,9 @@ export const CONFIG_RATE_WINDOW_MS = 10_000;
 export const MAX_CLAIM_OWNER_ATTEMPTS_PER_WINDOW = 10;
 export const CLAIM_OWNER_WINDOW_MS = 60_000;
 export const SSE_KEEPALIVE_MS = 15_000;
+export const MAX_WS_MESSAGE_BYTES = 128 * 1024; // 128 KB max WebSocket frame/message
+export const MAX_AUTH_FIELD_CHARS = 1024; // cap stored auth credential sizes
+export const OWNER_RECONNECT_GRACE_MS = 10_000; // grace period before destroying locked-only sessions
 export const ENDPOINT_ID_REGEX = /^[a-zA-Z0-9_-]{6,64}$/;
 export const VALID_HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 
@@ -47,6 +50,15 @@ export const BLOCKED_RESPONSE_HEADERS = new Set([
   "clear-site-data",
   "referrer-policy",
   "permissions-policy",
+  "www-authenticate",
+  "proxy-authenticate",
+  "alt-svc",
+  "service-worker-allowed",
+  "link",
+  "set-cookie2",
+  "cache-control",
+  "expires",
+  "pragma",
 ]);
 
 /**
@@ -70,6 +82,7 @@ export const WEBHOOK_SANDBOX_HEADERS: Record<string, string> = {
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",
   "Referrer-Policy": "no-referrer",
+  "Cache-Control": "no-store",
 };
 
 export const WEBHOOK_CORS_HEADERS: Record<string, string> = {
@@ -120,16 +133,116 @@ function compareEqualLengthBytes(a: Uint8Array, b: Uint8Array): boolean {
   return diff === 0;
 }
 
+/**
+ * Minimal synchronous SHA-256 (dependency-free, runtime-agnostic).
+ * Used so secret comparison always runs over fixed-length 32-byte digests,
+ * eliminating the input-length timing oracle without requiring async crypto.
+ */
+const SHA256_K = [
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+function rotr32(x: number, n: number): number {
+  return (x >>> n) | (x << (32 - n));
+}
+
+function sha256Digest(data: Uint8Array): Uint8Array {
+  const totalLen = Math.ceil((data.length + 9) / 64) * 64;
+  const msg = new Uint8Array(totalLen);
+  msg.set(data);
+  msg[data.length] = 0x80;
+  const dv = new DataView(msg.buffer);
+  dv.setUint32(totalLen - 8, Math.floor(data.length / 0x20000000));
+  dv.setUint32(totalLen - 4, (data.length * 8) >>> 0);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+
+  const w = new Int32Array(64);
+
+  for (let block = 0; block < totalLen; block += 64) {
+    for (let i = 0; i < 16; i++) w[i] = dv.getInt32(block + i * 4);
+    for (let i = 16; i < 64; i++) {
+      const x = w[i - 15];
+      const y = w[i - 2];
+      const s0 = rotr32(x, 7) ^ rotr32(x, 18) ^ (x >>> 3);
+      const s1 = rotr32(y, 17) ^ rotr32(y, 19) ^ (y >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+    }
+
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+
+    for (let i = 0; i < 64; i++) {
+      const s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const t1 = (h + s1 + ch + SHA256_K[i] + w[i]) | 0;
+      const s0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (s0 + maj) | 0;
+      h = g;
+      g = f;
+      f = e;
+      e = (d + t1) | 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (t1 + t2) | 0;
+    }
+
+    h0 = (h0 + a) | 0;
+    h1 = (h1 + b) | 0;
+    h2 = (h2 + c) | 0;
+    h3 = (h3 + d) | 0;
+    h4 = (h4 + e) | 0;
+    h5 = (h5 + f) | 0;
+    h6 = (h6 + g) | 0;
+    h7 = (h7 + h) | 0;
+  }
+
+  const out = new Uint8Array(32);
+  const odv = new DataView(out.buffer);
+  odv.setUint32(0, h0 >>> 0);
+  odv.setUint32(4, h1 >>> 0);
+  odv.setUint32(8, h2 >>> 0);
+  odv.setUint32(12, h3 >>> 0);
+  odv.setUint32(16, h4 >>> 0);
+  odv.setUint32(20, h5 >>> 0);
+  odv.setUint32(24, h6 >>> 0);
+  odv.setUint32(28, h7 >>> 0);
+  return out;
+}
+
+/**
+ * Constant-time secret comparison over fixed-length SHA-256 digests.
+ * Hashing both inputs first guarantees identical comparison cost regardless
+ * of input length, so attackers cannot probe the secret's length byte-by-byte.
+ */
 export function timingSafeEqual(a: string, b: string): boolean {
   const encoder = new TextEncoder();
-  const aBytes = encoder.encode(a);
-  const bBytes = encoder.encode(b);
-  if (aBytes.length !== bBytes.length) {
-    // Perform dummy comparison of equal length to keep work constant
-    compareEqualLengthBytes(aBytes, aBytes);
-    return false;
-  }
-  return compareEqualLengthBytes(aBytes, bBytes);
+  return compareEqualLengthBytes(
+    sha256Digest(encoder.encode(a)),
+    sha256Digest(encoder.encode(b))
+  );
 }
 
 /**
@@ -198,6 +311,33 @@ export function isAllowedWebSocketOrigin(
   }
 }
 
+/**
+ * Safely parses the raw request target of an HTTP request line.
+ * Collapses leading slashes so scheme-relative paths like `//evil.example/x`
+ * are treated as local paths instead of poisoning `url.origin` with an
+ * attacker-controlled authority, and never throws on malformed input
+ * (e.g. `//[::1`), returning null so the server can answer 400 Bad Request.
+ */
+export function parseIncomingUrl(
+  rawUrl: string | undefined,
+  proto: string,
+  hostHeader: string | undefined
+): URL | null {
+  try {
+    const safeHost = (hostHeader || "localhost").trim();
+    if (!safeHost || /[\r\n]/.test(safeHost)) return null;
+    const base = `${proto}://${safeHost}`;
+    const relative = (rawUrl || "/").replace(/^\/+/, "/");
+    const parsed = new URL(relative, base);
+    if (parsed.host.toLowerCase() !== new URL(base).host.toLowerCase()) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 export function encodeBase64Utf8(value: string): string {
   const bytes = new TextEncoder().encode(value);
   let binary = "";
@@ -215,9 +355,11 @@ export function sanitizeConfig(
       ? raw.auth.type
       : "none";
 
+  // Restrict to 200..599: 1xx statuses break HTTP framing / crash Workers'
+  // Response constructor, and 205 must never carry a body.
   const statusCode = Number(raw?.response?.statusCode);
   const safeStatus =
-    Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 599
+    Number.isInteger(statusCode) && statusCode >= 200 && statusCode <= 599
       ? statusCode
       : 200;
 
@@ -246,9 +388,18 @@ export function sanitizeConfig(
   return {
     auth: {
       type: authType,
-      username: typeof raw?.auth?.username === "string" ? raw.auth.username : "",
-      password: typeof raw?.auth?.password === "string" ? raw.auth.password : "",
-      token: typeof raw?.auth?.token === "string" ? raw.auth.token.trim() : "",
+      username:
+        typeof raw?.auth?.username === "string"
+          ? raw.auth.username.slice(0, MAX_AUTH_FIELD_CHARS)
+          : "",
+      password:
+        typeof raw?.auth?.password === "string"
+          ? raw.auth.password.slice(0, MAX_AUTH_FIELD_CHARS)
+          : "",
+      token:
+        typeof raw?.auth?.token === "string"
+          ? raw.auth.token.trim().slice(0, MAX_AUTH_FIELD_CHARS)
+          : "",
     },
     response: {
       statusCode: safeStatus,
@@ -305,16 +456,21 @@ export function checkAuth(
   const { type, username, password, token } = config.auth;
   if (type === "none") return "none";
 
+  // RFC 9110 §11.1: authentication schemes are case-insensitive
   if (type === "bearer") {
     if (!token) return "none";
-    if (!authHeader || !authHeader.startsWith("Bearer ")) return "unauthorized";
+    if (!authHeader || authHeader.slice(0, 7).toLowerCase() !== "bearer ") {
+      return "unauthorized";
+    }
     const provided = authHeader.slice(7).trim();
     return timingSafeEqual(provided, token) ? "authorized" : "unauthorized";
   }
 
   if (type === "basic") {
     if (!username && !password) return "none";
-    if (!authHeader || !authHeader.startsWith("Basic ")) return "unauthorized";
+    if (!authHeader || authHeader.slice(0, 6).toLowerCase() !== "basic ") {
+      return "unauthorized";
+    }
     const provided = authHeader.slice(6).trim();
     const expected = encodeBase64Utf8(`${username}:${password}`);
     return timingSafeEqual(provided, expected) ? "authorized" : "unauthorized";
@@ -388,7 +544,10 @@ export function buildWebhookOutcome(
     statusCode = input.config.response.statusCode;
     responseContentType = input.config.response.contentType;
     responseBody =
-      statusCode === 204 || statusCode === 304 || method === "HEAD"
+      statusCode === 204 ||
+      statusCode === 205 ||
+      statusCode === 304 ||
+      method === "HEAD"
         ? ""
         : input.config.response.body;
     appliedDelay = input.config.response.delayMs;
@@ -614,6 +773,10 @@ export function formatStreamEvent(
  * objects so neither Node.js nor Cloudflare Workers can throw on property access.
  */
 export function parseClientMessage(raw: string): ClientToServerMessage | null {
+  // Reject oversized frames before JSON.parse so neither the Node.js event
+  // loop nor a Workers isolate burns CPU/memory parsing multi-MB messages.
+  if (raw.length > MAX_WS_MESSAGE_BYTES) return null;
+
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);

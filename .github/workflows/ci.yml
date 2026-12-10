@@ -33,3 +33,6 @@ jobs:
 
       - name: Run Tests
         run: npm test
+
+      - name: Run Worker / Durable Object Tests (workerd)
+        run: npm run test:worker

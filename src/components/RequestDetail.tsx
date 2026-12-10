@@ -111,6 +111,23 @@ export function RequestDetail({
               {copiedKey === "curl" ? t.curlCopied : t.copyCurl}
             </button>
 
+            {/* PowerShell-safe variant: '' quoting + backtick continuations */}
+            <button
+              type="button"
+              onClick={() =>
+                copyText(buildCurlCommand(event, "powershell"), "curl-ps")
+              }
+              title={t.copyCurlPsTitle}
+              className="inline-flex items-center gap-1 rounded-lg border border-zinc-700/80 bg-zinc-900 px-2 py-1.5 font-mono text-[11px] font-medium text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+            >
+              {copiedKey === "curl-ps" ? (
+                <Check className="h-3.5 w-3.5 text-emerald-400" />
+              ) : (
+                <Terminal className="h-3.5 w-3.5" />
+              )}
+              PS
+            </button>
+
             <button
               type="button"
               onClick={() => setShowReplay((v) => !v)}

@@ -7,6 +7,12 @@ interface SyntaxHighlightProps {
   mode: "formatted" | "raw";
 }
 
+/**
+ * Above this size, tokenized highlighting would create hundreds of thousands
+ * of React <span> nodes and freeze the tab — render fast plain text instead.
+ */
+const HIGHLIGHT_MAX_CHARS = 64 * 1024;
+
 function tryFormatJson(raw: string): string | null {
   try {
     const parsed = JSON.parse(raw);
@@ -143,6 +149,10 @@ export function SyntaxHighlight({
   const parsed = useMemo(() => {
     if (!content) return { kind: "empty" as const };
     if (mode === "raw") return { kind: "raw" as const, text: content };
+    // Large payloads skip expensive JSON/XML formatting + tokenization
+    if (content.length > HIGHLIGHT_MAX_CHARS) {
+      return { kind: "raw" as const, text: content };
+    }
 
     const ct = contentType.toLowerCase();
 

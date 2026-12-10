@@ -49,6 +49,7 @@ const translations = {
     authOk: "Auth OK",
     authUnauthorized: "401 Unauthorized",
     copyCurl: "Copy cURL",
+    copyCurlPsTitle: "Copy cURL for Windows PowerShell (safe quoting)",
     curlCopied: "cURL copied!",
     forwardReplay: "Forward (Replay)",
     returnedStatus: "Status returned:",
@@ -114,6 +115,8 @@ const translations = {
     autoForwardTitle: "Auto-forward incoming requests",
     autoForwardDesc:
       "When enabled, every authorized request received in this tab is automatically forwarded from your browser to the URL above.",
+    autoForwardNoAuthWarning:
+      "Warning: endpoint authentication is disabled. Any public traffic sent to this endpoint will be forwarded by your browser to the target URL. Consider enabling Bearer/Basic auth first.",
     corsTipTitle: "CORS tip for localhost:",
     corsTipBefore:
       "since forwarding runs directly from your browser (without going through an external server), your service at",
@@ -207,6 +210,7 @@ const translations = {
     authOk: "Auth OK",
     authUnauthorized: "401 Unauthorized",
     copyCurl: "Copiar cURL",
+    copyCurlPsTitle: "Copiar cURL para Windows PowerShell (quoting seguro)",
     curlCopied: "cURL copiado!",
     forwardReplay: "Encaminhar (Replay)",
     returnedStatus: "Status retornado:",
@@ -272,6 +276,8 @@ const translations = {
     autoForwardTitle: "Encaminhar automaticamente (Auto-Forward)",
     autoForwardDesc:
       "Quando ativado, toda requisição autorizada recebida nesta aba é reenviada automaticamente pelo seu navegador para a URL acima.",
+    autoForwardNoAuthWarning:
+      "Atenção: a autenticação do endpoint está desativada. Qualquer tráfego público enviado a este endpoint será encaminhado pelo seu navegador para a URL de destino. Considere ativar Bearer/Basic primeiro.",
     corsTipTitle: "Dica sobre CORS em localhost:",
     corsTipBefore:
       "como o encaminhamento roda direto do seu navegador (sem passar por nenhum servidor externo), o serviço em",

@@ -7,9 +7,12 @@ import {
   encodeBase64Utf8,
   isAllowedWebSocketOrigin,
   isAttachmentWithinLimit,
+  MAX_WS_MESSAGE_BYTES,
   parseClientMessage,
+  parseIncomingUrl,
   redactConfigForObserver,
   sanitizeConfig,
+  timingSafeEqual,
 } from "../shared/core.ts";
 import { HubManager } from "../server/hub.ts";
 import { normalizeIpKey, resolveClientIp } from "../server/ip.ts";
@@ -32,6 +35,14 @@ describe("sanitizeConfig", () => {
           { key: "Access-Control-Allow-Origin", value: "https://evil.test" },
           { key: "X-Frame-Options", value: "ALLOWALL" },
           { key: "Host", value: "spoofed" },
+          { key: "WWW-Authenticate", value: 'Basic realm="phish"' },
+          { key: "Proxy-Authenticate", value: "Basic" },
+          { key: "Alt-Svc", value: 'h3="evil.example:443"' },
+          { key: "Cache-Control", value: "public, max-age=31536000" },
+          { key: "Expires", value: "0" },
+          { key: "Pragma", value: "no-cache" },
+          { key: "Link", value: "</evil>; rel=preload" },
+          { key: "Service-Worker-Allowed", value: "/" },
           { key: " X-Safe-Header ", value: "ok\r\ninjected" },
         ],
       },
@@ -58,6 +69,45 @@ describe("sanitizeConfig", () => {
     assert.equal(cfg.response.delayMs, 5000);
     assert.equal(cfg.response.contentType, "application/json");
   });
+
+  it("rejects 1xx status codes (HTTP framing / Workers Response safety)", () => {
+    for (const code of [100, 101, 150, 199]) {
+      const cfg = sanitizeConfig({
+        response: {
+          statusCode: code,
+          contentType: "application/json",
+          body: "{}",
+          headers: [],
+          delayMs: 0,
+        },
+      });
+      assert.equal(cfg.response.statusCode, 200);
+    }
+    const valid = sanitizeConfig({
+      response: {
+        statusCode: 205,
+        contentType: "application/json",
+        body: "{}",
+        headers: [],
+        delayMs: 0,
+      },
+    });
+    assert.equal(valid.response.statusCode, 205);
+  });
+
+  it("caps stored auth credential sizes at 1024 chars", () => {
+    const cfg = sanitizeConfig({
+      auth: {
+        type: "bearer",
+        username: "u".repeat(5000),
+        password: "p".repeat(5000),
+        token: "t".repeat(5000),
+      },
+    });
+    assert.equal(cfg.auth.username.length, 1024);
+    assert.equal(cfg.auth.password.length, 1024);
+    assert.equal(cfg.auth.token.length, 1024);
+  });
 });
 
 describe("checkAuth", () => {
@@ -76,6 +126,21 @@ describe("checkAuth", () => {
     assert.equal(checkAuth(cfg, null), "unauthorized");
     assert.equal(checkAuth(cfg, "Bearer wrong"), "unauthorized");
     assert.equal(checkAuth(cfg, "Bearer zh_secret_123"), "authorized");
+  });
+
+  it("accepts authentication schemes case-insensitively (RFC 9110 §11.1)", () => {
+    const cfg = createDefaultConfig();
+    cfg.auth.type = "bearer";
+    cfg.auth.token = "zh_secret_123";
+    assert.equal(checkAuth(cfg, "bearer zh_secret_123"), "authorized");
+    assert.equal(checkAuth(cfg, "BEARER zh_secret_123"), "authorized");
+
+    const basicCfg = createDefaultConfig();
+    basicCfg.auth.type = "basic";
+    basicCfg.auth.username = "admin";
+    basicCfg.auth.password = "café-senha";
+    const valid = `basic ${encodeBase64Utf8("admin:café-senha")}`;
+    assert.equal(checkAuth(basicCfg, valid), "authorized");
   });
 
   it("validates UTF-8 Basic Auth credentials accurately", () => {
@@ -193,16 +258,30 @@ describe("resolveClientIp & normalizeIpKey", () => {
     );
   });
 
-  it("unwraps IPv4-mapped IPv6 and normalizes IPv6 addresses to /64 prefix", () => {
+  it("unwraps IPv4-mapped IPv6 and normalizes IPv6 addresses to /48 prefix", () => {
     assert.equal(normalizeIpKey("::ffff:203.0.113.5"), "203.0.113.5");
     assert.equal(
       normalizeIpKey("2001:db8:abcd:1234::1"),
-      "2001:0db8:abcd:1234::/64"
+      "2001:0db8:abcd::/48"
     );
     assert.equal(
       normalizeIpKey("2001:db8:abcd:1234:ffff:ffff:ffff:ffff"),
-      "2001:0db8:abcd:1234::/64"
+      "2001:0db8:abcd::/48"
     );
+    // Different /48 prefixes stay in distinct buckets
+    assert.notEqual(
+      normalizeIpKey("2001:db8:abcd::1"),
+      normalizeIpKey("2001:db8:abce::1")
+    );
+  });
+
+  it("strips ephemeral source ports so each TCP connection cannot mint a new bucket", () => {
+    assert.equal(normalizeIpKey("203.0.113.5:54321"), "203.0.113.5");
+    assert.equal(normalizeIpKey("203.0.113.5:80"), "203.0.113.5");
+    assert.equal(normalizeIpKey("[2001:db8::1]:54321"), "2001:0db8:0000::/48");
+    assert.equal(normalizeIpKey("[2001:db8::1]"), "2001:0db8:0000::/48");
+    // Plain IPs are untouched
+    assert.equal(normalizeIpKey("203.0.113.5"), "203.0.113.5");
   });
 });
 
@@ -218,6 +297,67 @@ describe("parseClientMessage", () => {
       parseClientMessage('{"type":"claim_owner","ownerSecret":"abc"}'),
       { type: "claim_owner", ownerSecret: "abc" }
     );
+  });
+
+  it("rejects frames over 128 KB before parsing (event-loop / OOM protection)", () => {
+    const oversized = `{"type":"ping","pad":"${"x".repeat(MAX_WS_MESSAGE_BYTES)}"}`;
+    assert.equal(parseClientMessage(oversized), null);
+    const atLimit = `{"type":"ping","pad":"${"x".repeat(MAX_WS_MESSAGE_BYTES - 30)}"}`;
+    assert.deepEqual(parseClientMessage(atLimit), { type: "ping" });
+  });
+});
+
+describe("timingSafeEqual", () => {
+  it("compares secrets correctly regardless of length (SHA-256 digest equality)", () => {
+    assert.equal(timingSafeEqual("secret", "secret"), true);
+    assert.equal(timingSafeEqual("secret", "secreto"), false);
+    assert.equal(timingSafeEqual("a", "a"), true);
+    assert.equal(timingSafeEqual("", ""), true);
+    assert.equal(timingSafeEqual("", "x"), false);
+    assert.equal(
+      timingSafeEqual("café-senha-🔒", "café-senha-🔒"),
+      true
+    );
+    assert.equal(timingSafeEqual("café-senha-🔒", "café-senha-🔓"), false);
+  });
+});
+
+describe("parseIncomingUrl", () => {
+  it("collapses scheme-relative //host paths so url.origin cannot be spoofed", () => {
+    const url = parseIncomingUrl(
+      "//evil.example/api/stream/abcdef12",
+      "http",
+      "localhost:3000"
+    );
+    assert.ok(url);
+    assert.equal(url.host, "localhost:3000");
+    assert.equal(url.origin, "http://localhost:3000");
+    assert.equal(url.pathname.startsWith("/evil.example/"), true);
+  });
+
+  it("never throws on malformed authorities like //[::1", () => {
+    const url = parseIncomingUrl("//[::1", "http", "localhost:3000");
+    assert.ok(url);
+    assert.equal(url.pathname, "/[::1");
+    assert.equal(url.host, "localhost:3000");
+  });
+
+  it("parses normal origin-form targets and rejects foreign authorities", () => {
+    const ok = parseIncomingUrl("/h/abc12345?x=1", "http", "localhost:3000");
+    assert.ok(ok);
+    assert.equal(ok.pathname, "/h/abc12345");
+    assert.equal(ok.search, "?x=1");
+
+    // Absolute-form URL pointing at a foreign authority must be rejected
+    const foreign = parseIncomingUrl(
+      "http://evil.example/h/abc12345",
+      "http",
+      "localhost:3000"
+    );
+    assert.equal(foreign, null);
+
+    // Garbage host headers that break URL parsing return null instead of throwing
+    assert.equal(parseIncomingUrl("/", "http", "bad host:xyz"), null);
   });
 });
 

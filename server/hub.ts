@@ -6,6 +6,7 @@ import {
   MAX_LOCKED_SOCKETS_PER_ENDPOINT,
   MAX_SOCKETS_PER_ENDPOINT,
   MAX_WS_BUFFERED_BYTES,
+  OWNER_RECONNECT_GRACE_MS,
   redactConfigForObserver,
   type StreamFormat,
 } from "../shared/core.ts";
@@ -22,8 +23,6 @@ export interface TrackedSocket {
   isAlive: boolean;
   configUpdatesWindowStart: number;
   configUpdatesCount: number;
-  claimOwnerWindowStart: number;
-  claimOwnerCount: number;
 }
 
 export interface StreamListener {
@@ -41,6 +40,11 @@ export interface Hub {
   config: EndpointConfig;
   sockets: Set<TrackedSocket>;
   streams: Set<StreamListener>;
+  /** Endpoint-level brute-force window for failed claim_owner attempts */
+  claimWindowStart: number;
+  claimCount: number;
+  /** Pending destruction timer for sessions kept alive only by locked sockets */
+  lockedCleanupTimer: ReturnType<typeof setTimeout> | null;
 }
 
 /**
@@ -69,6 +73,26 @@ export class HubManager {
     return this.hubs.get(id);
   }
 
+  /**
+   * Capacity pre-check that does not mutate state. Used to reject WebSocket
+   * upgrades before the handshake so no orphan (zombie) hubs are created
+   * when the upgrade itself is malformed or fails.
+   */
+  canCreate(
+    creatorIp: string
+  ): { ok: true } | { ok: false; reason: "global_cap" | "ip_cap" } {
+    if (this.hubs.size >= this.maxEndpoints) {
+      return { ok: false, reason: "global_cap" };
+    }
+    if (this.maxEndpointsPerIp > 0) {
+      const currentForIp = this.hubsByIp.get(creatorIp) ?? 0;
+      if (currentForIp >= this.maxEndpointsPerIp) {
+        return { ok: false, reason: "ip_cap" };
+      }
+    }
+    return { ok: true };
+  }
+
   create(
     id: string,
     creatorIp: string
@@ -89,6 +113,9 @@ export class HubManager {
       config: createDefaultConfig(),
       sockets: new Set(),
       streams: new Set(),
+      claimWindowStart: Date.now(),
+      claimCount: 0,
+      lockedCleanupTimer: null,
     };
     this.hubs.set(id, hub);
     return { ok: true, hub };
@@ -161,10 +188,87 @@ export class HubManager {
     }
   }
 
+  /**
+   * Session lifecycle guard against "session squatting": when no active
+   * (unlocked) listeners remain but locked sockets are still connected, the
+   * hub is destroyed after a short grace period (enough for the owner to
+   * reload a tab). Any active listener cancels the pending destruction.
+   */
+  reconcileSessionLifecycle(
+    id: string,
+    hub: Hub,
+    graceMs = OWNER_RECONNECT_GRACE_MS
+  ): void {
+    let hasActive = hub.streams.size > 0;
+    if (!hasActive) {
+      for (const p of hub.sockets) {
+        if (!p.locked) {
+          hasActive = true;
+          break;
+        }
+      }
+    }
+
+    if (hasActive) {
+      if (hub.lockedCleanupTimer) {
+        clearTimeout(hub.lockedCleanupTimer);
+        hub.lockedCleanupTimer = null;
+      }
+      return;
+    }
+
+    if (hub.sockets.size === 0 && hub.streams.size === 0) {
+      // Fully empty hubs are handled by cleanupHubIfEmpty
+      return;
+    }
+    if (hub.lockedCleanupTimer) return;
+
+    const timer = setTimeout(() => {
+      hub.lockedCleanupTimer = null;
+      let stillNoActive = hub.streams.size === 0;
+      if (stillNoActive) {
+        for (const p of hub.sockets) {
+          if (!p.locked) {
+            stillNoActive = false;
+            break;
+          }
+        }
+      }
+      if (!stillNoActive) return;
+
+      for (const peer of Array.from(hub.sockets)) {
+        hub.sockets.delete(peer);
+        try {
+          peer.ws.close(1008, "Session expired: owner disconnected");
+        } catch {
+          try {
+            peer.ws.terminate();
+          } catch {
+            // Ignore
+          }
+        }
+      }
+      for (const sl of Array.from(hub.streams)) {
+        try {
+          sl.close();
+        } catch {
+          // Ignore
+        }
+      }
+      this.cleanupHubIfEmpty(id, hub);
+    }, graceMs);
+    if (typeof timer.unref === "function") timer.unref();
+    hub.lockedCleanupTimer = timer;
+  }
+
   cleanupHubIfEmpty(id: string, hub: Hub): void {
     if (hub.sockets.size === 0 && hub.streams.size === 0) {
       // Guard against stale close callbacks deleting a newly recreated hub with the same ID
       if (this.hubs.get(id) !== hub) return;
+      if (hub.lockedCleanupTimer) {
+        clearTimeout(hub.lockedCleanupTimer);
+        hub.lockedCleanupTimer = null;
+      }
       if (this.hubs.delete(id) && this.maxEndpointsPerIp > 0) {
         const cur = this.hubsByIp.get(hub.creatorIp) ?? 0;
         if (cur <= 1) {

@@ -475,4 +475,192 @@ describe("Node standalone server integration", () => {
     }
     void limBase;
   });
+
+  it("survives malformed request targets like `GET //[::1` without crashing (CRIT-01)", async () => {
+    const addr = server.address() as AddressInfo;
+    const raw = await new Promise<string>((resolve) => {
+      const sock = net.createConnection(
+        { host: "127.0.0.1", port: addr.port },
+        () => {
+          sock.write(
+            `GET //[::1 HTTP/1.1\r\nHost: 127.0.0.1:${addr.port}\r\n\r\n`
+          );
+        }
+      );
+      let data = "";
+      sock.on("data", (chunk) => {
+        data += chunk.toString();
+      });
+      sock.on("close", () => resolve(data));
+      sock.on("error", () => resolve(data));
+      setTimeout(() => {
+        sock.destroy();
+        resolve(data);
+      }, 500);
+    });
+
+    // Must receive SOME HTTP response (never a process crash / hung socket)
+    assert.ok(raw.startsWith("HTTP/1.1"), `expected HTTP response, got: ${raw.slice(0, 80)}`);
+
+    // Server must still be alive and healthy afterwards
+    const health = await fetch(`${baseUrl}/healthz`);
+    assert.equal(health.status, 200);
+  });
+
+  it("never routes scheme-relative //host/... targets to /h/* (no origin spoofing)", async () => {
+    const addr = server.address() as AddressInfo;
+    const raw = await new Promise<string>((resolve) => {
+      const sock = net.createConnection(
+        { host: "127.0.0.1", port: addr.port },
+        () => {
+          sock.write(
+            `GET //evil.example/h/spoofcheck1 HTTP/1.1\r\nHost: 127.0.0.1:${addr.port}\r\n\r\n`
+          );
+        }
+      );
+      let data = "";
+      sock.on("data", (chunk) => {
+        data += chunk.toString();
+      });
+      sock.on("close", () => resolve(data));
+      setTimeout(() => {
+        sock.destroy();
+        resolve(data);
+      }, 500);
+    });
+
+    assert.ok(raw.startsWith("HTTP/1.1"));
+    // If routed to /h/*, the webhook sandbox headers would be present
+    assert.equal(raw.toLowerCase().includes("content-security-policy: sandbox"), false);
+    assert.equal(raw.includes("evil.example"), false);
+  });
+
+  it("does not create zombie hubs when the WS handshake is malformed (MED-01)", async () => {
+    const addr = server.address() as AddressInfo;
+
+    // Upgrade request missing Sec-WebSocket-Key -> ws library rejects with 400
+    const raw = await new Promise<string>((resolve) => {
+      const sock = net.createConnection(
+        { host: "127.0.0.1", port: addr.port },
+        () => {
+          sock.write(
+            `GET /ws/zombiecheck12 HTTP/1.1\r\nHost: 127.0.0.1:${addr.port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`
+          );
+        }
+      );
+      let data = "";
+      sock.on("data", (chunk) => {
+        data += chunk.toString();
+      });
+      sock.on("close", () => resolve(data));
+      setTimeout(() => {
+        sock.destroy();
+        resolve(data);
+      }, 500);
+    });
+    assert.ok(raw.startsWith("HTTP/1.1 400"));
+
+    // The endpoint must NOT be locked by an ownerless hub: a legitimate
+    // connection right after must become the owner of a fresh session
+    const legit = await connectWs(`${wsBaseUrl}/ws/zombiecheck12`);
+    assert.equal(legit.messages[0].type, "connected");
+    assert.equal(legit.messages[0].isOwner, true);
+    assert.equal(legit.messages[0].locked, false);
+    assert.ok(legit.messages[0].ownerSecret);
+    legit.ws.close();
+  });
+
+  it("terminates WebSocket connections sending frames over 128 KB with 1009 (HIGH-02)", async () => {
+    const tab = await connectWs(`${wsBaseUrl}/ws/bigframe12345`);
+    assert.equal(tab.messages[0].type, "connected");
+
+    const closeCode = await new Promise<number>((resolve) => {
+      tab.ws.addEventListener("close", (ev) => {
+        resolve((ev as { code?: number }).code ?? 0);
+      });
+      // 256 KB frame exceeds the 128 KB maxPayload limit
+      tab.ws.send("x".repeat(256 * 1024));
+    });
+    // 1009 = Message Too Big (ws maxPayload enforcement)
+    assert.equal(closeCode, 1009);
+  });
+
+  it("destroys sessions kept alive only by locked sockets after a grace period (MED-02)", async () => {
+    const graceServer = createZeroHookServer({
+      rateLimitRpm: 0,
+      ownerReconnectGraceMs: 300,
+    });
+    await new Promise<void>((resolve) =>
+      graceServer.listen(0, "127.0.0.1", () => resolve())
+    );
+    const gAddr = graceServer.address() as AddressInfo;
+    const gWs = `ws://127.0.0.1:${gAddr.port}`;
+
+    try {
+      const owner = await connectWs(`${gWs}/ws/gracetimeout1`);
+      assert.equal(owner.messages[0].isOwner, true);
+      const firstSecret = owner.messages[0].ownerSecret;
+
+      // Unauthorized third party parks a locked socket on the endpoint
+      const squatter = await connectWs(`${gWs}/ws/gracetimeout1`);
+      assert.equal(squatter.messages[0].locked, true);
+
+      // Owner closes all tabs
+      owner.ws.close();
+      await new Promise((r) => setTimeout(r, 700));
+
+      // The squatting socket must have been closed by the server...
+      const squatterClosed = await new Promise<boolean>((resolve) => {
+        if (squatter.ws.readyState === 3) {
+          resolve(true);
+          return;
+        }
+        squatter.ws.addEventListener("close", () => resolve(true));
+        setTimeout(() => resolve(squatter.ws.readyState === 3), 400);
+      });
+      assert.equal(squatterClosed, true);
+
+      // ...and the next connection must start a FRESH session as owner
+      const fresh = await connectWs(`${gWs}/ws/gracetimeout1`);
+      assert.equal(fresh.messages[0].isOwner, true);
+      assert.ok(fresh.messages[0].ownerSecret);
+      assert.notEqual(fresh.messages[0].ownerSecret, firstSecret);
+      fresh.ws.close();
+    } finally {
+      await new Promise<void>((resolve) => graceServer.close(() => resolve()));
+    }
+  });
+
+  it("tracks claim_owner brute-force attempts per endpoint across reconnects (MED-05)", async () => {
+    const endpoint = "claimratelimit1";
+    const owner = await connectWs(`${wsBaseUrl}/ws/${endpoint}`);
+    assert.equal(owner.messages[0].isOwner, true);
+
+    const countClaims = async () => {
+      const attacker = await connectWs(`${wsBaseUrl}/ws/${endpoint}`);
+      assert.equal(attacker.messages[0].locked, true);
+      attacker.ws.send(
+        JSON.stringify({ type: "claim_owner", ownerSecret: "wrong-guess" })
+      );
+      await new Promise((r) => setTimeout(r, 50));
+      const limited = attacker.messages.some(
+        (m) => m.type === "error" && m.code === "RATE_LIMITED"
+      );
+      attacker.ws.close();
+      return limited;
+    };
+
+    // Burn through the per-endpoint attempt window (10 attempts / 60s)
+    let sawRateLimit = false;
+    for (let i = 0; i < 12 && !sawRateLimit; i++) {
+      sawRateLimit = await countClaims();
+    }
+    assert.equal(sawRateLimit, true);
+
+    // A brand-new socket (reconnect) must still be rate limited — the window
+    // lives on the endpoint, not the socket
+    assert.equal(await countClaims(), true);
+
+    owner.ws.close();
+  });
 });

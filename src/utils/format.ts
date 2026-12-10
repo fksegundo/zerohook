@@ -60,9 +60,33 @@ export function formatRelativeTime(
   return `${diffHr}h`;
 }
 
-function escapeShellSingleQuote(value: string): string {
-  return value.replace(/'/g, `'\\''`);
+/**
+ * Control characters that can hide payloads or inject ANSI terminal escape
+ * sequences when a copied command is pasted (pastejacking). Tab/LF/CR are
+ * kept since they occur legitimately in webhook bodies.
+ */
+// eslint-disable-next-line no-control-regex -- intentional: strips control chars for terminal paste safety
+const UNSAFE_CONTROL_CHARS = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
+
+function stripUnsafeControlChars(value: string): string {
+  return value.replace(UNSAFE_CONTROL_CHARS, "");
 }
+
+/** POSIX sh/bash single-quote escaping: ' -> '\'' */
+function escapeShellSingleQuotePosix(value: string): string {
+  return stripUnsafeControlChars(value).replace(/'/g, `'\\''`);
+}
+
+/**
+ * PowerShell single-quote escaping: ' -> '' (doubling). Backslashes are
+ * literal in PowerShell single-quoted strings, so the POSIX '\'' convention
+ * would prematurely terminate the string and execute injected commands.
+ */
+function escapePowerShellSingleQuote(value: string): string {
+  return stripUnsafeControlChars(value).replace(/'/g, "''");
+}
+
+export type CurlShell = "bash" | "powershell";
 
 const SKIP_CURL_HEADERS = new Set([
   "host",
@@ -77,19 +101,34 @@ const SKIP_CURL_HEADERS = new Set([
   "x-real-ip",
 ]);
 
-export function buildCurlCommand(event: WebhookEvent): string {
-  const parts: string[] = [`curl -X ${event.method} '${escapeShellSingleQuote(event.url)}'`];
+export function buildCurlCommand(
+  event: WebhookEvent,
+  shell: CurlShell = "bash"
+): string {
+  const escape =
+    shell === "powershell"
+      ? escapePowerShellSingleQuote
+      : escapeShellSingleQuotePosix;
+  const lineJoin = shell === "powershell" ? " `\n" : " \\\n";
+
+  // Methods matching RFC 9110 token form are safe unquoted; anything else is
+  // always emitted inside escaped single quotes (never interpolated raw)
+  const safeMethod = /^[A-Z]+$/.test(event.method)
+    ? event.method
+    : `'${escape(event.method)}'`;
+
+  const parts: string[] = [`curl -X ${safeMethod} '${escape(event.url)}'`];
 
   for (const [key, value] of Object.entries(event.headers)) {
     if (SKIP_CURL_HEADERS.has(key.toLowerCase())) continue;
-    parts.push(`  -H '${escapeShellSingleQuote(`${key}: ${value}`)}'`);
+    parts.push(`  -H '${escape(`${key}: ${value}`)}'`);
   }
 
   if (event.body && event.method !== "GET" && event.method !== "HEAD") {
-    parts.push(`  --data-raw '${escapeShellSingleQuote(event.body)}'`);
+    parts.push(`  --data-raw '${escape(event.body)}'`);
   }
 
-  return parts.join(" \\\n");
+  return parts.join(lineJoin);
 }
 
 export function buildQuickStartCurl(
@@ -103,11 +142,11 @@ export function buildQuickStartCurl(
 
   if (config.auth.type === "bearer" && config.auth.token) {
     lines.push(
-      `  -H 'Authorization: Bearer ${escapeShellSingleQuote(config.auth.token)}'`
+      `  -H 'Authorization: Bearer ${escapeShellSingleQuotePosix(config.auth.token)}'`
     );
   } else if (config.auth.type === "basic") {
     lines.push(
-      `  -u '${escapeShellSingleQuote(config.auth.username)}:${escapeShellSingleQuote(config.auth.password)}'`
+      `  -u '${escapeShellSingleQuotePosix(config.auth.username)}:${escapeShellSingleQuotePosix(config.auth.password)}'`
     );
   }
 
@@ -152,6 +191,21 @@ export async function replayWebhook(
   const started = performance.now();
 
   try {
+    // Only plain HTTP(S) targets — never file:, javascript:, data:, etc.
+    let parsedTarget: URL;
+    try {
+      parsedTarget = new URL(targetUrl);
+    } catch {
+      return { ok: false, durationMs: 0, error: "Invalid target URL" };
+    }
+    if (parsedTarget.protocol !== "http:" && parsedTarget.protocol !== "https:") {
+      return {
+        ok: false,
+        durationMs: 0,
+        error: "Only http:// and https:// target URLs are allowed",
+      };
+    }
+
     const forwardHeaders: Record<string, string> = {};
     for (const [key, value] of Object.entries(event.headers)) {
       const lower = key.toLowerCase();
@@ -166,8 +220,13 @@ export async function replayWebhook(
     }
 
     const init: RequestInit = {
-      method: event.method,
+      method: /^[A-Z]+$/.test(event.method) ? event.method : "POST",
       headers: forwardHeaders,
+      // Never leak same-origin/intranet cookies or referrer to the target,
+      // and never let a hung target pin the browser connection forever
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      signal: AbortSignal.timeout(15_000),
     };
 
     if (event.method !== "GET" && event.method !== "HEAD" && event.body) {

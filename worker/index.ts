@@ -1,4 +1,8 @@
-import { ENDPOINT_ID_REGEX } from "../shared/core";
+import {
+  ENDPOINT_ID_REGEX,
+  WEBHOOK_CORS_HEADERS,
+  WEBHOOK_SANDBOX_HEADERS,
+} from "../shared/core";
 import { WebhookHub, type Env } from "./WebhookHub";
 
 export { WebhookHub };
@@ -37,9 +41,13 @@ export default {
     if (url.pathname.startsWith("/h/")) {
       const id = url.pathname.slice(3).split("/")[0];
       if (!id || !ENDPOINT_ID_REGEX.test(id)) {
+        // Parity with the Node.js server: sandbox/CORS headers even on 400
         return Response.json(
           { error: "Invalid webhook endpoint ID" },
-          { status: 400 }
+          {
+            status: 400,
+            headers: { ...WEBHOOK_CORS_HEADERS, ...WEBHOOK_SANDBOX_HEADERS },
+          }
         );
       }
       const stub = env.WEBHOOK_HUB.get(env.WEBHOOK_HUB.idFromName(id));

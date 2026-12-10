@@ -7,7 +7,10 @@ import {
   isAllowedWebSocketOrigin,
   MAX_CLAIM_OWNER_ATTEMPTS_PER_WINDOW,
   MAX_CONFIG_UPDATES_PER_WINDOW,
+  MAX_WS_MESSAGE_BYTES,
+  OWNER_RECONNECT_GRACE_MS,
   parseClientMessage,
+  parseIncomingUrl,
   redactConfigForObserver,
   sanitizeConfig,
   timingSafeEqual,
@@ -20,9 +23,16 @@ export function attachWebSocketServer(
   hubs: HubManager,
   rateLimiter: SlidingWindowRateLimiter,
   getClientIp: (req: http.IncomingMessage) => string,
-  heartbeatIntervalMs = 30_000
+  heartbeatIntervalMs = 30_000,
+  ownerReconnectGraceMs = OWNER_RECONNECT_GRACE_MS
 ): void {
-  const wss = new WebSocketServer({ noServer: true });
+  // Cap frames/messages at 128 KB: the ws library default (100 MB) allows
+  // unauthenticated clients to force multi-MB synchronous JSON.parse calls,
+  // freezing the event loop and exhausting the heap.
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: MAX_WS_MESSAGE_BYTES,
+  });
 
   // Server-side heartbeat to reap dead connections
   const heartbeat = setInterval(() => {
@@ -52,211 +62,253 @@ export function attachWebSocketServer(
   });
 
   server.on("upgrade", (req, socket, head) => {
-    const hostHeader = req.headers.host || "";
-    const originHeader = Array.isArray(req.headers.origin)
-      ? req.headers.origin[0]
-      : req.headers.origin;
+    try {
+      const hostHeader = req.headers.host || "";
+      const originHeader = Array.isArray(req.headers.origin)
+        ? req.headers.origin[0]
+        : req.headers.origin;
 
-    if (!isAllowedWebSocketOrigin(originHeader, hostHeader)) {
-      socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
-      socket.destroy();
-      return;
-    }
+      if (!isAllowedWebSocketOrigin(originHeader, hostHeader)) {
+        socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+        socket.destroy();
+        return;
+      }
 
-    const url = new URL(req.url || "/", `http://${hostHeader || "localhost"}`);
-    if (!url.pathname.startsWith("/ws/")) {
-      socket.destroy();
-      return;
-    }
+      // Never throw on malformed request targets (e.g. `//[::1`) and never
+      // treat `//host/...` as a scheme-relative authority (origin spoofing)
+      const url = parseIncomingUrl(req.url, "http", hostHeader || undefined);
+      if (!url || !url.pathname.startsWith("/ws/")) {
+        socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
+        socket.destroy();
+        return;
+      }
 
-    const clientIp = getClientIp(req);
-    const rl = rateLimiter.check(clientIp);
-    if (!rl.allowed) {
-      socket.write(
-        `HTTP/1.1 429 Too Many Requests\r\nRetry-After: ${rl.retryAfterSec}\r\n\r\n`
-      );
-      socket.destroy();
-      return;
-    }
-
-    const id = url.pathname.slice(4).split("/")[0];
-    if (!id || !ENDPOINT_ID_REGEX.test(id)) {
-      socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
-      socket.destroy();
-      return;
-    }
-
-    let hub = hubs.get(id);
-    const isFirstListener = !hub;
-
-    if (isFirstListener) {
-      const created = hubs.create(id, clientIp);
-      if (!created.ok) {
+      const clientIp = getClientIp(req);
+      const rl = rateLimiter.check(clientIp);
+      if (!rl.allowed) {
         socket.write(
-          created.reason === "ip_cap"
-            ? "HTTP/1.1 429 Too Many Requests\r\n\r\n"
-            : "HTTP/1.1 503 Service Unavailable\r\n\r\n"
+          `HTTP/1.1 429 Too Many Requests\r\nRetry-After: ${rl.retryAfterSec}\r\n\r\n`
         );
         socket.destroy();
         return;
       }
-      hub = created.hub;
-    }
 
-    const activeHub = hub!;
-    const willBeLocked = !isFirstListener && !activeHub.config.allowObservers;
-    if (!hubs.hasCapacityForListener(activeHub, willBeLocked)) {
-      socket.write("HTTP/1.1 429 Too Many Requests\r\n\r\n");
-      socket.destroy();
-      return;
-    }
+      const id = url.pathname.slice(4).split("/")[0];
+      if (!id || !ENDPOINT_ID_REGEX.test(id)) {
+        socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
+        socket.destroy();
+        return;
+      }
 
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      const locked = !isFirstListener && !activeHub.config.allowObservers;
-      const peer: TrackedSocket = {
-        ws,
-        isOwner: isFirstListener,
-        locked,
-        isAlive: true,
-        configUpdatesWindowStart: Date.now(),
-        configUpdatesCount: 0,
-        claimOwnerWindowStart: Date.now(),
-        claimOwnerCount: 0,
-      };
-      activeHub.sockets.add(peer);
-
-      ws.on("pong", () => {
-        peer.isAlive = true;
-      });
-
-      const totalActive = hubs.countActiveListeners(activeHub);
-
-      if (locked) {
-        hubs.sendJson(id, activeHub, peer, {
-          type: "connected",
-          listeners: totalActive,
-          isOwner: false,
-          locked: true,
-        });
+      // Pre-upgrade capacity checks WITHOUT creating the hub yet: a malformed
+      // handshake must never leave an ownerless zombie hub behind (lockout).
+      const existingHub = hubs.get(id);
+      if (!existingHub) {
+        const capacity = hubs.canCreate(clientIp);
+        if (!capacity.ok) {
+          socket.write(
+            capacity.reason === "ip_cap"
+              ? "HTTP/1.1 429 Too Many Requests\r\n\r\n"
+              : "HTTP/1.1 503 Service Unavailable\r\n\r\n"
+          );
+          socket.destroy();
+          return;
+        }
       } else {
-        hubs.sendJson(id, activeHub, peer, {
-          type: "connected",
-          listeners: totalActive,
-          isOwner: isFirstListener,
-          locked: false,
-          ...(isFirstListener ? { ownerSecret: activeHub.ownerSecret } : {}),
-          config: isFirstListener
-            ? activeHub.config
-            : redactConfigForObserver(activeHub.config),
-        });
-
-        for (const other of Array.from(activeHub.sockets)) {
-          if (other !== peer && !other.locked) {
-            hubs.sendJson(id, activeHub, other, {
-              type: "listeners",
-              listeners: totalActive,
-            });
-          }
+        const willBeLocked = !existingHub.config.allowObservers;
+        if (!hubs.hasCapacityForListener(existingHub, willBeLocked)) {
+          socket.write("HTTP/1.1 429 Too Many Requests\r\n\r\n");
+          socket.destroy();
+          return;
         }
       }
 
-      ws.on("message", (raw) => {
-        peer.isAlive = true;
-        const msg = parseClientMessage(raw.toString("utf8"));
-        if (!msg) return;
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        // Handshake validated — create the hub only now, revalidating state
+        let hub = hubs.get(id);
+        let isFirstListener = false;
+        if (!hub) {
+          const created = hubs.create(id, clientIp);
+          if (!created.ok) {
+            try {
+              ws.close(1013, "Server capacity reached");
+            } catch {
+              // Ignore
+            }
+            return;
+          }
+          hub = created.hub;
+          isFirstListener = true;
+        }
 
-        if (msg.type === "ping") {
-          hubs.sendJson(id, activeHub, peer, { type: "pong" });
+        const activeHub = hub;
+        const locked = !isFirstListener && !activeHub.config.allowObservers;
+
+        // State may have changed between the pre-check and the handshake
+        if (!hubs.hasCapacityForListener(activeHub, locked)) {
+          try {
+            ws.close(1008, "Too many listeners on this endpoint");
+          } catch {
+            // Ignore
+          }
           return;
         }
 
-        if (msg.type === "claim_owner") {
-          const now = Date.now();
-          if (now - peer.claimOwnerWindowStart > CLAIM_OWNER_WINDOW_MS) {
-            peer.claimOwnerWindowStart = now;
-            peer.claimOwnerCount = 0;
+        const peer: TrackedSocket = {
+          ws,
+          isOwner: isFirstListener,
+          locked,
+          isAlive: true,
+          configUpdatesWindowStart: Date.now(),
+          configUpdatesCount: 0,
+        };
+        activeHub.sockets.add(peer);
+        hubs.reconcileSessionLifecycle(id, activeHub, ownerReconnectGraceMs);
+
+        ws.on("pong", () => {
+          peer.isAlive = true;
+        });
+
+        const totalActive = hubs.countActiveListeners(activeHub);
+
+        if (locked) {
+          hubs.sendJson(id, activeHub, peer, {
+            type: "connected",
+            listeners: totalActive,
+            isOwner: false,
+            locked: true,
+          });
+        } else {
+          hubs.sendJson(id, activeHub, peer, {
+            type: "connected",
+            listeners: totalActive,
+            isOwner: isFirstListener,
+            locked: false,
+            ...(isFirstListener ? { ownerSecret: activeHub.ownerSecret } : {}),
+            config: isFirstListener
+              ? activeHub.config
+              : redactConfigForObserver(activeHub.config),
+          });
+
+          for (const other of Array.from(activeHub.sockets)) {
+            if (other !== peer && !other.locked) {
+              hubs.sendJson(id, activeHub, other, {
+                type: "listeners",
+                listeners: totalActive,
+              });
+            }
           }
-          peer.claimOwnerCount += 1;
-          if (peer.claimOwnerCount > MAX_CLAIM_OWNER_ATTEMPTS_PER_WINDOW) {
-            hubs.sendJson(id, activeHub, peer, {
-              type: "error",
-              code: "RATE_LIMITED",
-              message: "Too many unlock attempts; try again later",
-            });
+        }
+
+        ws.on("message", (raw) => {
+          peer.isAlive = true;
+          const msg = parseClientMessage(raw.toString("utf8"));
+          if (!msg) return;
+
+          if (msg.type === "ping") {
+            hubs.sendJson(id, activeHub, peer, { type: "pong" });
             return;
           }
 
-          if (
-            msg.ownerSecret.length > 0 &&
-            timingSafeEqual(msg.ownerSecret, activeHub.ownerSecret)
-          ) {
-            const wasLocked = peer.locked;
-            if (wasLocked && !hubs.hasCapacityForListener(activeHub, false)) {
+          if (msg.type === "claim_owner") {
+            // Brute-force window is tracked per endpoint (not per socket) so
+            // reconnecting the WebSocket does NOT reset failed-attempt counts
+            const now = Date.now();
+            if (now - activeHub.claimWindowStart > CLAIM_OWNER_WINDOW_MS) {
+              activeHub.claimWindowStart = now;
+              activeHub.claimCount = 0;
+            }
+            activeHub.claimCount += 1;
+            if (activeHub.claimCount > MAX_CLAIM_OWNER_ATTEMPTS_PER_WINDOW) {
               hubs.sendJson(id, activeHub, peer, {
                 type: "error",
-                code: "CAPACITY_EXCEEDED",
-                message: "Maximum active listeners reached on this endpoint",
+                code: "RATE_LIMITED",
+                message: "Too many unlock attempts; try again later",
               });
               return;
             }
-            peer.isOwner = true;
-            peer.locked = false;
-            hubs.sendJson(id, activeHub, peer, {
-              type: "owner_granted",
-              config: activeHub.config,
-            });
-            if (wasLocked) hubs.broadcastActiveCount(id, activeHub);
-          } else {
-            hubs.sendJson(id, activeHub, peer, { type: "owner_denied" });
-          }
-          return;
-        }
 
-        if (msg.type === "config") {
-          const authorized =
-            peer.isOwner ||
-            (typeof msg.ownerSecret === "string" &&
+            if (
               msg.ownerSecret.length > 0 &&
-              timingSafeEqual(msg.ownerSecret, activeHub.ownerSecret));
-
-          if (!authorized) {
-            hubs.sendJson(id, activeHub, peer, {
-              type: "error",
-              code: "FORBIDDEN",
-              message: "Only the endpoint owner can modify settings",
-            });
+              timingSafeEqual(msg.ownerSecret, activeHub.ownerSecret)
+            ) {
+              const wasLocked = peer.locked;
+              if (wasLocked && !hubs.hasCapacityForListener(activeHub, false)) {
+                hubs.sendJson(id, activeHub, peer, {
+                  type: "error",
+                  code: "CAPACITY_EXCEEDED",
+                  message: "Maximum active listeners reached on this endpoint",
+                });
+                return;
+              }
+              peer.isOwner = true;
+              peer.locked = false;
+              hubs.reconcileSessionLifecycle(id, activeHub, ownerReconnectGraceMs);
+              hubs.sendJson(id, activeHub, peer, {
+                type: "owner_granted",
+                config: activeHub.config,
+              });
+              if (wasLocked) hubs.broadcastActiveCount(id, activeHub);
+            } else {
+              hubs.sendJson(id, activeHub, peer, { type: "owner_denied" });
+            }
             return;
           }
 
-          const now = Date.now();
-          if (now - peer.configUpdatesWindowStart > CONFIG_RATE_WINDOW_MS) {
-            peer.configUpdatesWindowStart = now;
-            peer.configUpdatesCount = 0;
-          }
-          peer.configUpdatesCount += 1;
-          if (peer.configUpdatesCount > MAX_CONFIG_UPDATES_PER_WINDOW) {
-            hubs.sendJson(id, activeHub, peer, {
-              type: "error",
-              code: "RATE_LIMITED",
-              message: "Too many config updates; slow down",
-            });
-            return;
-          }
+          if (msg.type === "config") {
+            const authorized =
+              peer.isOwner ||
+              (typeof msg.ownerSecret === "string" &&
+                msg.ownerSecret.length > 0 &&
+                timingSafeEqual(msg.ownerSecret, activeHub.ownerSecret));
 
-          hubs.applyConfig(id, activeHub, sanitizeConfig(msg.config), peer);
-        }
+            if (!authorized) {
+              hubs.sendJson(id, activeHub, peer, {
+                type: "error",
+                code: "FORBIDDEN",
+                message: "Only the endpoint owner can modify settings",
+              });
+              return;
+            }
+
+            const now = Date.now();
+            if (now - peer.configUpdatesWindowStart > CONFIG_RATE_WINDOW_MS) {
+              peer.configUpdatesWindowStart = now;
+              peer.configUpdatesCount = 0;
+            }
+            peer.configUpdatesCount += 1;
+            if (peer.configUpdatesCount > MAX_CONFIG_UPDATES_PER_WINDOW) {
+              hubs.sendJson(id, activeHub, peer, {
+                type: "error",
+                code: "RATE_LIMITED",
+                message: "Too many config updates; slow down",
+              });
+              return;
+            }
+
+            hubs.applyConfig(id, activeHub, sanitizeConfig(msg.config), peer);
+          }
+        });
+
+        const cleanup = () => {
+          activeHub.sockets.delete(peer);
+          hubs.cleanupHubIfEmpty(id, activeHub);
+          if (hubs.get(id)) {
+            hubs.reconcileSessionLifecycle(id, activeHub, ownerReconnectGraceMs);
+            hubs.broadcastActiveCount(id, activeHub);
+          }
+        };
+
+        ws.on("close", cleanup);
+        ws.on("error", cleanup);
       });
-
-      const cleanup = () => {
-        activeHub.sockets.delete(peer);
-        hubs.cleanupHubIfEmpty(id, activeHub);
-        if (hubs.get(id)) {
-          hubs.broadcastActiveCount(id, activeHub);
-        }
-      };
-
-      ws.on("close", cleanup);
-      ws.on("error", cleanup);
-    });
+    } catch {
+      // Never let a malformed upgrade crash the process
+      try {
+        socket.destroy();
+      } catch {
+        // Ignore
+      }
+    }
   });
 }

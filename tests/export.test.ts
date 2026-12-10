@@ -45,4 +45,17 @@ describe("export utilities", () => {
     // Body starts with '=' so it must be prefixed with a single quote and properly quoted
     assert.ok(csv.includes(`"'=SUM(A1:A2)\n""quoted"""`));
   });
+
+  it("neutralizes formula injection hidden behind a leading LF or pipe", () => {
+    const lfPayload = { ...sampleEvent, body: "\n=cmd|'/c calc'!A0" };
+    const pipePayload = { ...sampleEvent, body: "|=1+1" };
+    for (const ev of [lfPayload, pipePayload]) {
+      const csv = serializeEventsToCsv([ev]);
+      const bodyCell = csv.trim().split("\r\n")[1].split(",").pop() ?? "";
+      assert.ok(
+        bodyCell.startsWith(`"'`) || bodyCell.startsWith("'"),
+        `cell must be quote-prefixed, got: ${bodyCell.slice(0, 20)}`
+      );
+    }
+  });
 });

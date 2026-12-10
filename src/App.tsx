@@ -45,6 +45,7 @@ import {
 } from "./utils/format";
 
 const METHOD_FILTERS = ["ALL", "GET", "POST", "PUT", "PATCH", "DELETE"] as const;
+const MAX_CONCURRENT_FORWARDS = 4;
 
 function getInitialEndpointId(): string {
   const hash = window.location.hash.replace(/^#\/?/, "").trim();
@@ -86,6 +87,7 @@ export default function App() {
 
   const autoForwardRef = useRef(autoForward);
   const forwardUrlRef = useRef(forwardUrl);
+  const forwardInFlightRef = useRef(0);
 
   useEffect(() => {
     autoForwardRef.current = autoForward;
@@ -123,9 +125,15 @@ export default function App() {
       if (
         autoForwardRef.current &&
         forwardUrlRef.current.trim() &&
-        event.authStatus !== "unauthorized"
+        event.authStatus !== "unauthorized" &&
+        // Bound concurrent replays so a traffic burst cannot fan out into
+        // unlimited simultaneous fetches against the local target
+        forwardInFlightRef.current < MAX_CONCURRENT_FORWARDS
       ) {
-        void replayWebhook(event, forwardUrlRef.current.trim());
+        forwardInFlightRef.current += 1;
+        void replayWebhook(event, forwardUrlRef.current.trim()).finally(() => {
+          forwardInFlightRef.current = Math.max(0, forwardInFlightRef.current - 1);
+        });
       }
     },
     [addEvent, notifyWebhook]

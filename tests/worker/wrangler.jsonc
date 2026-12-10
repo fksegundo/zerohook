@@ -1,0 +1,24 @@
+{
+  "name": "zerohook-worker-test",
+  "main": "../../worker/index.ts",
+  // Validated against workerd 1.20261201 via @cloudflare/vitest-plugin
+  "compatibility_date": "2025-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "WEBHOOK_HUB",
+        "class_name": "WebhookHub"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["WebhookHub"]
+    }
+  ],
+  "observability": {
+    "enabled": false
+  }
+}

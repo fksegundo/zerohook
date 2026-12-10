@@ -4,11 +4,12 @@ export type ExportFormat = "json" | "jsonl" | "csv";
 
 /**
  * Escapes a single CSV field per RFC 4180 and neutralizes spreadsheet
- * formula injection (=, +, -, @, tab, CR) by prefixing a single quote.
+ * formula injection (=, +, -, @, |, tab, CR, LF) by prefixing a single
+ * quote. A leading LF would otherwise let `=cmd|...` slip past the check.
  */
 function escapeCsvCell(value: unknown): string {
   const raw = value === null || value === undefined ? "" : String(value);
-  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  const safe = /^[=+\-@|\t\r\n]/.test(raw) ? `'${raw}` : raw;
   if (/[",\r\n]/.test(safe)) {
     return `"${safe.replace(/"/g, '""')}"`;
   }

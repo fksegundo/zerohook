@@ -13,7 +13,7 @@ ENV NODE_ENV=production
 ENV PORT=3000
 
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && chown -R node:node /app
+RUN npm ci --omit=dev --ignore-scripts && chown -R node:node /app
 
 COPY --from=builder --chown=node:node /app/dist/client ./dist/client
 COPY --from=builder --chown=node:node /app/server ./server

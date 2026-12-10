@@ -2,7 +2,7 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "zerohook",
   "main": "worker/index.ts",
-  "compatibility_date": "2025-05-01",
+  "compatibility_date": "2025-12-01",
   "assets": {
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/h/*", "/ws/*", "/api/*"]
@@ -20,5 +20,11 @@
       "tag": "v1",
       "new_sqlite_classes": ["WebhookHub"]
     }
-  ]
+  ],
+  // Privacy-first by design: webhook URLs may carry tokens in query strings,
+  // so Workers invocation logs/traces stay disabled. Monitor via aggregate
+  // metrics instead of per-request logs containing URLs.
+  "observability": {
+    "enabled": false
+  }
 }

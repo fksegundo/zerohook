@@ -1,3 +1,4 @@
+import { DurableObject } from "cloudflare:workers";
 import {
   buildWebhookOutcome,
   CLAIM_OWNER_WINDOW_MS,
@@ -12,6 +13,7 @@ import {
   MAX_LOCKED_SOCKETS_PER_ENDPOINT,
   MAX_SOCKETS_PER_ENDPOINT,
   MAX_WS_BUFFERED_BYTES,
+  OWNER_RECONNECT_GRACE_MS,
   parseClientMessage,
   parseStreamOptions,
   readWebStreamWithLimit,
@@ -29,11 +31,15 @@ import type {
   WebhookEvent,
 } from "../shared/types";
 
+/**
+ * Locked sockets intentionally never carry ownerSecret/config: an
+ * unauthorized connection must not keep session credentials alive in RAM.
+ */
 interface SocketAttachment {
   isOwner: boolean;
   locked: boolean;
-  ownerSecret: string;
-  config: EndpointConfig;
+  ownerSecret?: string;
+  config?: EndpointConfig;
 }
 
 interface StreamListener {
@@ -53,30 +59,34 @@ const API_HEADERS: Record<string, string> = {
 
 /**
  * Zero-storage Durable Object using the WebSocket Hibernation API.
- * - Never writes to ctx.storage or any database.
+ * - Never writes payload data to ctx.storage or any database. The single
+ *   storage API usage is setAlarm/deleteAlarm (scheduling metadata only),
+ *   required to reap sessions abandoned solely by locked sockets.
  * - Idle WebSockets hibernate at zero GB-s duration cost.
  * - Private by default: additional tabs on an active endpoint are locked
  *   until they present ownerSecret or the owner enables allowObservers.
  * - Also supports ephemeral HTTP streaming (/api/stream/:id) and
  *   owner-authenticated config updates (/api/config/:id) for AI agents & CLIs.
  */
-export class WebhookHub implements DurableObject {
-  private ctx: DurableObjectState;
+export class WebhookHub extends DurableObject<Env> {
   private streamListeners = new Set<StreamListener>();
   private configRateBySocket = new WeakMap<
     WebSocket,
     { windowStart: number; count: number }
   >();
-  private claimRateBySocket = new WeakMap<
-    WebSocket,
-    { windowStart: number; count: number }
-  >();
+  /**
+   * Endpoint-level brute-force window for failed claim_owner attempts.
+   * In-memory only (reset on isolate restart/hibernation), but survives
+   * individual socket reconnects — which is the bypass this prevents.
+   */
+  private claimWindowStart = 0;
+  private claimCount = 0;
   // Used only while stream listeners are active with 0 WebSockets open
   private streamOnlySecret: string | null = null;
   private streamOnlyConfig: EndpointConfig | null = null;
 
-  constructor(ctx: DurableObjectState, _env: Env) {
-    this.ctx = ctx;
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
     this.ctx.setWebSocketAutoResponse(
       new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}')
     );
@@ -241,12 +251,20 @@ export class WebhookHub implements DurableObject {
 
       if (prevLocked !== nextLocked) listenerCountChanged = true;
 
-      peer.serializeAttachment({
-        isOwner: peerIsOwner,
-        locked: nextLocked,
-        ownerSecret,
-        config: nextConfig,
-      } satisfies SocketAttachment);
+      // Locked sockets never hold ownerSecret/config in their attachment
+      if (nextLocked) {
+        peer.serializeAttachment({
+          isOwner: false,
+          locked: true,
+        } satisfies SocketAttachment);
+      } else {
+        peer.serializeAttachment({
+          isOwner: peerIsOwner,
+          locked: false,
+          ownerSecret,
+          config: nextConfig,
+        } satisfies SocketAttachment);
+      }
 
       if (peer === originWs) {
         this.send(peer, { type: "config_ack" });
@@ -302,12 +320,20 @@ export class WebhookHub implements DurableObject {
     const [client, server] = Object.values(pair);
 
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({
-      isOwner: isFirstListener,
-      locked,
-      ownerSecret,
-      config,
-    } satisfies SocketAttachment);
+    // Locked sockets intentionally never carry ownerSecret/config
+    if (locked) {
+      server.serializeAttachment({
+        isOwner: false,
+        locked: true,
+      } satisfies SocketAttachment);
+    } else {
+      server.serializeAttachment({
+        isOwner: isFirstListener,
+        locked: false,
+        ownerSecret,
+        config,
+      } satisfies SocketAttachment);
+    }
 
     const totalActive =
       activeSockets.length + this.streamListeners.size + (locked ? 0 : 1);
@@ -332,6 +358,11 @@ export class WebhookHub implements DurableObject {
       for (const other of activeSockets) {
         this.send(other, { type: "listeners", listeners: totalActive });
       }
+    }
+
+    if (!locked) {
+      // A new active listener cancels any pending locked-only destruction
+      this.reconcileLockedOnlyState();
     }
 
     return new Response(null, { status: 101, webSocket: client });
@@ -404,10 +435,13 @@ export class WebhookHub implements DurableObject {
       if (timer) clearTimeout(timer);
       if (keepAliveTimer) clearInterval(keepAliveTimer);
       this.streamListeners.delete(listener);
-      if (this.streamListeners.size === 0 && this.ctx.getWebSockets().length === 0) {
+      // Active sockets keep session state in their own attachments, so the
+      // stream-only residue can always be dropped once the last stream ends
+      if (this.streamListeners.size === 0) {
         this.streamOnlySecret = null;
         this.streamOnlyConfig = null;
       }
+      this.reconcileLockedOnlyState();
       this.broadcastActiveListenerCount();
       writer.close().catch(() => {});
     };
@@ -505,9 +539,25 @@ export class WebhookHub implements DurableObject {
       );
     }
 
+    // Never use request.json() here: it buffers the entire body without a
+    // byte cap, allowing multi-MB payloads to OOM the Durable Object isolate
+    const readResult = await readWebStreamWithLimit(request, 64 * 1024, 128 * 1024);
+    if (readResult.status === "tooLarge") {
+      return Response.json(
+        { error: "Config payload too large" },
+        { status: 413, headers: API_HEADERS }
+      );
+    }
+    if (readResult.status !== "completed") {
+      return Response.json(
+        { error: "Failed to read request body" },
+        { status: 400, headers: API_HEADERS }
+      );
+    }
+
     let rawBody: Partial<EndpointConfig>;
     try {
-      rawBody = (await request.json()) as Partial<EndpointConfig>;
+      rawBody = JSON.parse(readResult.body) as Partial<EndpointConfig>;
     } catch {
       return Response.json(
         { error: "Invalid JSON body" },
@@ -550,14 +600,15 @@ export class WebhookHub implements DurableObject {
     if (!att || !ownerSecret) return;
 
     if (msg.type === "claim_owner") {
+      // Brute-force window is tracked per endpoint (not per socket) so
+      // reconnecting the WebSocket does NOT reset failed-attempt counts
       const now = Date.now();
-      let rate = this.claimRateBySocket.get(ws);
-      if (!rate || now - rate.windowStart > CLAIM_OWNER_WINDOW_MS) {
-        rate = { windowStart: now, count: 0 };
-        this.claimRateBySocket.set(ws, rate);
+      if (now - this.claimWindowStart > CLAIM_OWNER_WINDOW_MS) {
+        this.claimWindowStart = now;
+        this.claimCount = 0;
       }
-      rate.count += 1;
-      if (rate.count > MAX_CLAIM_OWNER_ATTEMPTS_PER_WINDOW) {
+      this.claimCount += 1;
+      if (this.claimCount > MAX_CLAIM_OWNER_ATTEMPTS_PER_WINDOW) {
         this.send(ws, {
           type: "error",
           code: "RATE_LIMITED",
@@ -589,6 +640,7 @@ export class WebhookHub implements DurableObject {
           ownerSecret,
           config,
         } satisfies SocketAttachment);
+        this.reconcileLockedOnlyState();
         this.send(ws, { type: "owner_granted", config });
         if (wasLocked) {
           this.broadcastActiveListenerCount();
@@ -655,11 +707,90 @@ export class WebhookHub implements DurableObject {
     } catch {
       // Already closed
     }
+    this.reconcileLockedOnlyState(ws);
     this.broadcastActiveListenerCount(ws);
   }
 
   webSocketError(ws: WebSocket): void {
+    this.reconcileLockedOnlyState(ws);
     this.broadcastActiveListenerCount(ws);
+  }
+
+  /**
+   * Session lifecycle guard against "session squatting": if no active
+   * (unlocked) listeners remain while locked sockets stay connected, the
+   * session is destroyed after a short grace period (owner tab reloads).
+   * Storage usage is scheduling metadata only — never payload data.
+   */
+  private reconcileLockedOnlyState(excludeWs?: WebSocket): void {
+    const sockets = this.ctx.getWebSockets();
+    let hasActive = this.streamListeners.size > 0;
+    if (!hasActive) {
+      for (const s of sockets) {
+        if (s === excludeWs) continue;
+        const att = s.deserializeAttachment() as SocketAttachment | null;
+        if (att && !att.locked) {
+          hasActive = true;
+          break;
+        }
+      }
+    }
+
+    if (hasActive) {
+      void this.cancelAlarm();
+      return;
+    }
+
+    if (sockets.length === 0) {
+      this.streamOnlySecret = null;
+      this.streamOnlyConfig = null;
+      return;
+    }
+
+    void this.scheduleAlarm(Date.now() + OWNER_RECONNECT_GRACE_MS);
+  }
+
+  private async cancelAlarm(): Promise<void> {
+    try {
+      await this.ctx.storage.deleteAlarm();
+    } catch {
+      // Ignore
+    }
+  }
+
+  private async scheduleAlarm(atMs: number): Promise<void> {
+    try {
+      await this.ctx.storage.setAlarm(atMs);
+    } catch {
+      // Ignore
+    }
+  }
+
+  async alarm(): Promise<void> {
+    const sockets = this.ctx.getWebSockets();
+    let hasActive = this.streamListeners.size > 0;
+    if (!hasActive) {
+      for (const ws of sockets) {
+        const att = ws.deserializeAttachment() as SocketAttachment | null;
+        if (att && !att.locked) {
+          hasActive = true;
+          break;
+        }
+      }
+    }
+    if (hasActive) return;
+
+    // Grace period elapsed with no owner/active listener: tear down the
+    // session so credentials and config are purged from RAM
+    for (const ws of sockets) {
+      try {
+        ws.close(1008, "Session expired: owner disconnected");
+      } catch {
+        // Ignore
+      }
+    }
+    this.streamOnlySecret = null;
+    this.streamOnlyConfig = null;
   }
 
   private broadcastActiveListenerCount(excludeWs?: WebSocket): void {
@@ -728,12 +859,14 @@ export class WebhookHub implements DurableObject {
     const match = url.pathname.match(/^\/h\/[^/]+(.*)$/);
     const subPath = match && match[1] ? match[1] : "/";
 
-    const query: Record<string, string> = {};
+    // Prototype-less dictionaries: keys like `__proto__` must never
+    // interact with Object.prototype when populated from client input
+    const query = Object.create(null) as Record<string, string>;
     url.searchParams.forEach((value, key) => {
       query[key] = value;
     });
 
-    const headers: Record<string, string> = {};
+    const headers = Object.create(null) as Record<string, string>;
     request.headers.forEach((value, key) => {
       headers[key] = value;
     });
@@ -774,6 +907,7 @@ export class WebhookHub implements DurableObject {
 
     const noBody =
       outcome.statusCode === 204 ||
+      outcome.statusCode === 205 ||
       outcome.statusCode === 304 ||
       request.method.toUpperCase() === "HEAD";
 

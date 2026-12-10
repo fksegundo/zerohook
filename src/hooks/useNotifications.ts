@@ -58,6 +58,8 @@ export function useNotifications(onSelectEvent: (id: string) => void) {
     });
   }, []);
 
+  const lastNotifyAtRef = useRef(0);
+
   const notifyWebhook = useCallback((event: WebhookEvent) => {
     if (soundRef.current) {
       playNotificationChime(event.authStatus === "unauthorized");
@@ -68,13 +70,20 @@ export function useNotifications(onSelectEvent: (id: string) => void) {
       "Notification" in window &&
       Notification.permission === "granted"
     ) {
+      // Throttle OS notifications during traffic bursts: at most one every
+      // 1.5s, reusing a fixed tag so rapid events replace a single entry
+      // instead of spamming hundreds of stacked system notifications.
+      const now = Date.now();
+      if (now - lastNotifyAtRef.current < 1500) return;
+      lastNotifyAtRef.current = now;
+
       const bodyPreview = event.body
         ? event.body.replace(/\s+/g, " ").slice(0, 110)
         : `Status ${event.responseSent.statusCode} • ${formatBytes(event.bodySize)}`;
       const title = `${event.method} ${event.path} (${event.responseSent.statusCode})`;
       const notif = new Notification(title, {
         body: bodyPreview,
-        tag: `zerohook-${event.id}`,
+        tag: "zerohook-webhook",
       });
       notif.onclick = () => {
         window.focus();

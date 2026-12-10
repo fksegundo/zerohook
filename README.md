@@ -94,17 +94,17 @@ Two runtime adapters are included out of the box — pick whichever fits your in
 Pull the multi-arch (`linux/amd64`, `linux/arm64`) image directly from GitHub Container Registry:
 
 ```bash
-docker run --read-only -p 3000:3000 ghcr.io/fksegundo/zerohook:latest
+docker run --read-only --cap-drop=ALL --security-opt=no-new-privileges -p 3000:3000 ghcr.io/fksegundo/zerohook:latest
 ```
 
 Or build locally:
 
 ```bash
 docker build -t zerohook .
-docker run --read-only -p 3000:3000 zerohook
+docker run --read-only --cap-drop=ALL --security-opt=no-new-privileges -p 3000:3000 zerohook
 ```
 
-Open `http://localhost:3000`. The container runs as non-root (`USER node`) with a built-in `/healthz` healthcheck and supports `--read-only` (zero disk writes).
+Open `http://localhost:3000`. The container runs as non-root (`USER node`) with a built-in `/healthz` healthcheck and supports `--read-only` (zero disk writes). For maximum isolation, combine it with `--cap-drop=ALL --security-opt=no-new-privileges` as shown above. Published images ship with SBOM and SLSA provenance attestations (`mode=max`).
 
 Environment variables (Node.js / Docker):
 - `PORT` (default `3000`), `HOST` (default `0.0.0.0`)
