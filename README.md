@@ -11,7 +11,15 @@ Inspect incoming HTTP requests live in your browser with **opt-in native notific
 
 Built to be **vendor-agnostic**: self-host it anywhere with **Docker** or **Node.js**, or deploy it to an **edge/serverless runtime** using the included adapter.
 
+![ZeroHook Live Demo](./docs/screenshots/demo.gif)
+
+<details>
+<summary>Static full-resolution screenshots</summary>
+
 ![ZeroHook Webhook Inspector](./docs/screenshots/inspector.png)
+![ZeroHook Endpoint Configuration & Authentication](./docs/screenshots/config-auth.png)
+
+</details>
 
 ## Why ZeroHook?
 
@@ -27,18 +35,49 @@ Built to be **vendor-agnostic**: self-host it anywhere with **Docker** or **Node
 - **Localhost Replay & Auto-Forward**: Forward any captured webhook directly from your browser to `http://localhost:<port>` (or any target URL), manually or automatically.
 - **Built-in i18n (EN / PT-BR)**: Automatically detects your browser language (defaults to English) with a one-click language switcher in the header.
 
-![ZeroHook Endpoint Configuration & Authentication](./docs/screenshots/config-auth.png)
-
 ## Architecture (Zero Vendor Lock-In)
 
-ZeroHook separates the frontend SPA from a tiny, stateless-on-disk WebSocket relay protocol (`/h/:id/*` for HTTP ingestion, `/ws/:id` for live browser listeners):
+ZeroHook separates the frontend SPA from a tiny, stateless-on-disk WebSocket relay protocol (`/h/:id/*` for HTTP ingestion, `/ws/:id` for live browser listeners, `/api/stream/:id` for AI agents/CLIs):
 
 ```text
 External Client ──(HTTP /h/:id/*)──▶ ZeroHook Relay (RAM only)
                                             │
-                                    WebSocket (/ws/:id)
+                          WebSocket (/ws/:id) / SSE (/api/stream/:id)
                                             ▼
-                                    Browser Tab (React)
+                                 Browser Tab / AI Agent
+```
+
+### Session Lifecycle & Owner Token
+
+```mermaid
+sequenceDiagram
+    participant T1 as Tab 1 (Creator)
+    participant S as ZeroHook Relay (RAM)
+    participant T2 as Tab 2 (Another Client)
+    participant W as Webhook Sender
+
+    T1->>S: WS connect /ws/:id (first connector)
+    S-->>T1: connected { isOwner: true, ownerSecret, config }
+    Note over T1: Stores ownerSecret in sessionStorage (never in URL)
+
+    T2->>S: WS connect /ws/:id (endpoint already active)
+    S-->>T2: connected { isOwner: false, locked: true } (no config, no webhooks)
+
+    W->>S: POST /h/:id (webhook payload)
+    S-->>T1: webhook event (delivered in real time)
+    Note over T2: Blocked — receives nothing while locked
+
+    alt Tab 2 provides Owner Token
+        T2->>S: { type: "claim_owner", ownerSecret }
+        S-->>T2: owner_granted { config }
+    else Owner enables opt-in Observers
+        T1->>S: { type: "config", allowObservers: true }
+        S-->>T2: config_updated (credentials redacted, read-only)
+    end
+
+    T1-xS: Disconnect
+    T2-xS: Last listener disconnects
+    Note over S: Session, Owner Token & config wiped from RAM
 ```
 
 Two runtime adapters are included out of the box — pick whichever fits your infrastructure:
@@ -135,6 +174,28 @@ curl -s -X PUT "http://localhost:3000/api/config/<endpoint-id>" \
 - **Streaming body & abuse limits**: Preview truncated at `512 KB`, hard `413 Payload Too Large` reject above `2 MB`, explicit `aborted` / `readError` handling (incomplete bodies are never relayed as empty webhooks), max `50` concurrent listeners per endpoint, plus bounded $O(1)$ per-IP rate limiting and global endpoint cap on Node.js.
 - **Constant-time auth**: Uses native `node:crypto.timingSafeEqual` (Node.js) and `crypto.subtle.timingSafeEqual` (Cloudflare Workers) for Bearer tokens, Basic Auth, and Owner Tokens; empty credentials are treated as unconfigured (never silently authorized).
 - **XSS-safe UI**: All JSON, XML, headers, and query values are rendered as escaped React nodes (no `dangerouslySetInnerHTML`).
+
+### Known Security & Privacy Limitations
+
+To be transparent about trade-offs inherent to an ephemeral, account-free architecture:
+
+1. **First-connector-owns-the-session**: Anyone who opens `/ws/:id` on an unused endpoint ID first becomes its owner and receives the `Owner Token`. Never share an endpoint URL before opening it in your browser first.
+2. **No offline delivery / no replay buffer**: Because webhook payloads are never persisted, requests arriving while zero listeners are connected are discarded (callers receive `X-ZeroHook-Listeners: 0` and `X-ZeroHook-Warning`).
+3. **Cloudflare Workers hibernation metadata**: On the optional Cloudflare Workers adapter, `ws.serializeAttachment()` keeps session config and the `Owner Token` serialized across WebSocket hibernation while at least one tab stays open. Webhook payloads are never attached or stored.
+4. **Browser CORS on Localhost Replay**: Forwarding webhooks from the browser to `http://localhost:<port>` is subject to browser CORS rules; if your local service does not allow CORS, use **Copy cURL** instead.
+5. **TLS termination for self-hosting**: The standalone Node.js server speaks plain HTTP/WS. In public self-hosted deployments, place it behind a TLS reverse proxy (Caddy, Nginx, Traefik, Cloudflare) and set `TRUST_PROXY=true`.
+
+## Load Testing & Benchmarks
+
+Reproducible locally via `npm run bench` ([scripts/benchmark.ts](./scripts/benchmark.ts)) against the standalone Node.js server (`createZeroHookServer` with live WebSocket consumers).
+
+Measured on **Node.js v24.22.0** (Intel Xeon E5-2650 v4 @ 2.20 GHz, single process):
+
+| Scenario | Requests | Concurrency | Throughput | p50 | p95 | p99 | WS Delivery | Peak Heap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `1 KB JSON, 1 listener` | 1,000 | 25 | **906 req/s** | 24.86 ms | 46.04 ms | 80.44 ms | 1,000 / 1,000 (100%) | 37.9 MB |
+| `1 KB JSON, 5 listeners (fan-out)` | 1,000 | 25 | **803 req/s** | 30.09 ms | 36.54 ms | 49.43 ms | 5,000 / 5,000 (100%) | 46.25 MB |
+| `64 KB JSON, 1 listener` | 500 | 20 | **537 req/s** | 34.84 ms | 50.53 ms | 52.10 ms | 500 / 500 (100%) | 71.87 MB |
 
 ## License
 

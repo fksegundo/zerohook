@@ -11,7 +11,15 @@ Inspecione requisições HTTP ao vivo no navegador com **notificações nativas 
 
 Projetado **sem vendor lock-in**: hospede onde preferir com **Docker** ou **Node.js**, ou publique em um runtime **serverless/edge** usando o adaptador opcional incluído.
 
+![Demonstração ao vivo do ZeroHook](./screenshots/demo.gif)
+
+<details>
+<summary>Capturas de tela em resolução completa</summary>
+
 ![Inspetor de Webhooks ZeroHook](./screenshots/inspector.png)
+![Configurações e Autenticação do ZeroHook](./screenshots/config-auth.png)
+
+</details>
 
 ## Por que o ZeroHook?
 
@@ -27,18 +35,49 @@ Projetado **sem vendor lock-in**: hospede onde preferir com **Docker** ou **Node
 - **Encaminhamento (Replay) & Auto-Forward para `localhost`**: reenvie qualquer webhook capturado direto do navegador para `http://localhost:<porta>` (ou qualquer URL de destino), manualmente ou automaticamente.
 - **Internacionalização (EN / PT-BR)**: detecta automaticamente o idioma do navegador (inglês por padrão) com seletor `EN / PT` no cabeçalho.
 
-![Configurações e Autenticação do ZeroHook](./screenshots/config-auth.png)
-
 ## Arquitetura (Sem Vendor Lock-In)
 
-O ZeroHook separa o frontend SPA de um protocolo simples de relay em memória (`/h/:id/*` para receber webhooks HTTP e `/ws/:id` para listeners WebSocket):
+O ZeroHook separa o frontend SPA de um protocolo simples de relay em memória (`/h/:id/*` para receber webhooks HTTP, `/ws/:id` para listeners WebSocket e `/api/stream/:id` para agentes de IA/CLI):
 
 ```text
 Cliente externo ──(HTTP /h/:id/*)──▶ Relay ZeroHook (apenas RAM)
                                             │
-                                    WebSocket (/ws/:id)
+                       WebSocket (/ws/:id) / SSE (/api/stream/:id)
                                             ▼
-                                     Navegador (React)
+                                 Navegador / Agente de IA
+```
+
+### Ciclo de Vida das Sessões & Owner Token
+
+```mermaid
+sequenceDiagram
+    participant T1 as Aba 1 (Criadora)
+    participant S as Relay ZeroHook (RAM)
+    participant T2 as Aba 2 (Outro Cliente)
+    participant W as Remetente do Webhook
+
+    T1->>S: WS connect /ws/:id (primeira conexão)
+    S-->>T1: connected { isOwner: true, ownerSecret, config }
+    Note over T1: Salva ownerSecret em sessionStorage (nunca na URL)
+
+    T2->>S: WS connect /ws/:id (endpoint já ativo)
+    S-->>T2: connected { isOwner: false, locked: true } (sem config, sem webhooks)
+
+    W->>S: POST /h/:id (payload do webhook)
+    S-->>T1: evento webhook (entregue em tempo real)
+    Note over T2: Bloqueada — não recebe nada enquanto travada
+
+    alt Aba 2 informa o Owner Token
+        T2->>S: { type: "claim_owner", ownerSecret }
+        S-->>T2: owner_granted { config }
+    else Dono ativa Observadores (opt-in)
+        T1->>S: { type: "config", allowObservers: true }
+        S-->>T2: config_updated (credenciais mascaradas, somente leitura)
+    end
+
+    T1-xS: Desconecta
+    T2-xS: Último listener desconecta
+    Note over S: Sessão, Owner Token e config removidos da RAM
 ```
 
 Dois adaptadores prontos estão incluídos — escolha o que fizer mais sentido para sua infraestrutura:
@@ -135,6 +174,28 @@ curl -s -X PUT "http://localhost:3000/api/config/<endpoint-id>" \
 - **Limites contra abuso**: preview truncado em `512 KB`, rejeição rígida `413 Payload Too Large` acima de `2 MB`, tratamento explícito de `aborted` / `readError` (corpos incompletos nunca viram webhooks vazios), máximo de `50` listeners simultâneos por endpoint, além de rate limit $O(1)$ por IP com expiração periódica e teto global de endpoints no Node.js.
 - **Auth em tempo constante nativo**: usa `node:crypto.timingSafeEqual` (Node.js) e `crypto.subtle.timingSafeEqual` (Cloudflare Workers) para Bearer tokens, Basic Auth e Owner Tokens; credenciais vazias são tratadas como sem autenticação.
 - **UI protegida contra XSS**: JSON, XML, headers e query params são renderizados como nós React escapados (sem `dangerouslySetInnerHTML`).
+
+### Limitações Conhecidas de Segurança e Privacidade
+
+Para total transparência sobre os trade-offs de uma arquitetura efêmera e sem contas:
+
+1. **First-connector-owns-the-session**: quem abrir `/ws/:id` primeiro em um ID ainda inexistente se torna dono e recebe o `Owner Token`. Nunca compartilhe a URL de um endpoint antes de abri-lo no seu navegador.
+2. **Sem entrega offline / sem buffer**: como payloads de webhooks nunca são persistidos, requisições que chegam com zero listeners conectados são descartadas (o remetente recebe `X-ZeroHook-Listeners: 0` e `X-ZeroHook-Warning`).
+3. **Metadados na hibernação da Cloudflare Workers**: no adaptador opcional da Cloudflare Workers, `ws.serializeAttachment()` mantém a config da sessão e o `Owner Token` serializados durante a hibernação enquanto houver pelo menos uma aba aberta. Payloads de webhooks nunca são anexados ou persistidos.
+4. **CORS do navegador no Replay para `localhost`**: o encaminhamento a partir do navegador está sujeito a CORS; se o seu serviço local não liberar CORS, use **Copiar cURL**.
+5. **Terminação TLS em self-hosting**: o servidor Node.js standalone fala HTTP/WS puro. Em produção pública, coloque-o atrás de um proxy reverso com TLS (Caddy, Nginx, Traefik, Cloudflare) e configure `TRUST_PROXY=true`.
+
+## Testes de Carga & Benchmarks
+
+Reproduzível localmente via `npm run bench` ([scripts/benchmark.ts](../scripts/benchmark.ts)) contra o servidor Node.js standalone (`createZeroHookServer` com clientes WebSocket reais).
+
+Medido em **Node.js v24.22.0** (Intel Xeon E5-2650 v4 @ 2.20 GHz, processo único):
+
+| Cenário | Requisições | Concorrência | Vazão | p50 | p95 | p99 | Entrega WS | Pico Heap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `1 KB JSON, 1 listener` | 1.000 | 25 | **906 req/s** | 24,86 ms | 46,04 ms | 80,44 ms | 1.000 / 1.000 (100%) | 37,9 MB |
+| `1 KB JSON, 5 listeners (fan-out)` | 1.000 | 25 | **803 req/s** | 30,09 ms | 36,54 ms | 49,43 ms | 5.000 / 5.000 (100%) | 46,25 MB |
+| `64 KB JSON, 1 listener` | 500 | 20 | **537 req/s** | 34,84 ms | 50,53 ms | 52,10 ms | 500 / 500 (100%) | 71,87 MB |
 
 ## Licença
 
