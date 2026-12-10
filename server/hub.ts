@@ -22,6 +22,8 @@ export interface TrackedSocket {
   isAlive: boolean;
   configUpdatesWindowStart: number;
   configUpdatesCount: number;
+  claimOwnerWindowStart: number;
+  claimOwnerCount: number;
 }
 
 export interface StreamListener {

@@ -24,6 +24,7 @@ import {
 } from "../shared/core.ts";
 import type { EndpointConfig } from "../shared/types.ts";
 import { HubManager, type StreamListener } from "./hub.ts";
+import { normalizeIpKey, resolveClientIp } from "./ip.ts";
 import { SlidingWindowRateLimiter } from "./rateLimit.ts";
 import { attachWebSocketServer } from "./ws.ts";
 
@@ -54,8 +55,14 @@ export interface ZeroHookServerOptions {
   distClientDir?: string;
   maxEndpoints?: number;
   maxEndpointsPerIp?: number;
+  /** Override all 3 route limiters at once (e.g. 0 to disable in tests) */
   rateLimitRpm?: number;
+  webhookRateLimitRpm?: number;
+  sessionRateLimitRpm?: number;
+  controlRateLimitRpm?: number;
   trustProxy?: boolean;
+  /** Number of trusted reverse-proxy hops appending to X-Forwarded-For (default 1 when trustProxy=true) */
+  trustedProxyHops?: number;
   heartbeatIntervalMs?: number;
   maxWsBufferedBytes?: number;
 }
@@ -170,10 +177,37 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
     options.maxEndpoints ?? Number(process.env.MAX_ENDPOINTS || 5000);
   const maxEndpointsPerIp =
     options.maxEndpointsPerIp ?? Number(process.env.MAX_ENDPOINTS_PER_IP || 20);
-  const rateLimitRpm =
-    options.rateLimitRpm ?? Number(process.env.RATE_LIMIT_RPM || 120);
+
+  const globalOverride =
+    options.rateLimitRpm !== undefined
+      ? options.rateLimitRpm
+      : process.env.RATE_LIMIT_RPM !== undefined
+        ? Number(process.env.RATE_LIMIT_RPM)
+        : undefined;
+
+  const webhookRpm =
+    options.webhookRateLimitRpm ??
+    globalOverride ??
+    Number(process.env.RATE_LIMIT_WEBHOOK_RPM || 300);
+  const sessionRpm =
+    options.sessionRateLimitRpm ??
+    globalOverride ??
+    Number(process.env.RATE_LIMIT_SESSION_RPM || 60);
+  const controlRpm =
+    options.controlRateLimitRpm ??
+    globalOverride ??
+    Number(process.env.RATE_LIMIT_CONTROL_RPM || 30);
+
   const trustProxy =
     options.trustProxy ?? process.env.TRUST_PROXY === "true";
+  const trustedProxyHops =
+    options.trustedProxyHops ??
+    (process.env.TRUSTED_PROXY_HOPS !== undefined
+      ? Number(process.env.TRUSTED_PROXY_HOPS)
+      : trustProxy
+        ? 1
+        : 0);
+
   const heartbeatIntervalMs = options.heartbeatIntervalMs ?? 30_000;
   const maxWsBufferedBytes =
     options.maxWsBufferedBytes ?? MAX_WS_BUFFERED_BYTES;
@@ -183,24 +217,34 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
     maxWsBufferedBytes,
     maxEndpointsPerIp
   );
-  const rateLimiter = new SlidingWindowRateLimiter(rateLimitRpm);
+  const webhookLimiter = new SlidingWindowRateLimiter(webhookRpm);
+  const sessionLimiter = new SlidingWindowRateLimiter(sessionRpm);
+  const controlLimiter = new SlidingWindowRateLimiter(controlRpm);
 
   function getClientIp(req: http.IncomingMessage): string {
-    if (trustProxy) {
-      const fwd = req.headers["x-forwarded-for"];
-      const raw = Array.isArray(fwd) ? fwd[0] : fwd;
-      const first = raw?.split(",")[0]?.trim();
-      if (first) return first;
-    }
-    return req.socket.remoteAddress || "127.0.0.1";
+    return resolveClientIp(
+      req.socket.remoteAddress,
+      req.headers["x-forwarded-for"],
+      trustedProxyHops
+    );
+  }
+
+  function getRateLimitKey(req: http.IncomingMessage): string {
+    return normalizeIpKey(getClientIp(req));
   }
 
   function getProto(req: http.IncomingMessage): string {
-    if (trustProxy) {
+    if (trustedProxyHops > 0) {
       const fwd = req.headers["x-forwarded-proto"];
       const raw = Array.isArray(fwd) ? fwd[0] : fwd;
-      const first = raw?.split(",")[0]?.trim().toLowerCase();
-      if (first === "https" || first === "http") return first;
+      const parts = raw
+        ?.split(",")
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean);
+      if (parts && parts.length > 0) {
+        const chosen = parts[Math.max(0, parts.length - trustedProxyHops)];
+        if (chosen === "https" || chosen === "http") return chosen;
+      }
     }
     return "http";
   }
@@ -250,8 +294,8 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
       return;
     }
 
-    const clientIp = getClientIp(req);
-    const rl = rateLimiter.check(clientIp);
+    const ipKey = getRateLimitKey(req);
+    const rl = sessionLimiter.check(ipKey);
     if (!rl.allowed) {
       res.writeHead(429, {
         ...API_HEADERS,
@@ -273,7 +317,7 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
     const isNewSession = !hub;
 
     if (isNewSession) {
-      const created = hubs.create(id, clientIp);
+      const created = hubs.create(id, ipKey);
       if (!created.ok) {
         const status = created.reason === "ip_cap" ? 429 : 503;
         res.writeHead(status, {
@@ -300,13 +344,10 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
       return;
     }
 
-    const authHeader = Array.isArray(req.headers.authorization)
-      ? req.headers.authorization[0]
-      : req.headers.authorization;
     const ownerHeader = Array.isArray(req.headers["x-zerohook-owner"])
       ? req.headers["x-zerohook-owner"][0]
       : req.headers["x-zerohook-owner"];
-    const providedToken = extractOwnerToken(authHeader, ownerHeader);
+    const providedToken = extractOwnerToken(ownerHeader);
 
     let isOwner = isNewSession;
     if (!isNewSession) {
@@ -320,7 +361,7 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
         res.end(
           JSON.stringify({
             error:
-              "Unauthorized. Provide the endpoint Owner Token via 'Authorization: Bearer <token>' or 'X-ZeroHook-Owner: <token>'.",
+              "Unauthorized. Provide the endpoint Owner Token via 'X-ZeroHook-Owner: <token>'.",
           })
         );
         return;
@@ -420,7 +461,7 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
       return;
     }
 
-    const rl = rateLimiter.check(getClientIp(req));
+    const rl = controlLimiter.check(getRateLimitKey(req));
     if (!rl.allowed) {
       res.writeHead(429, {
         ...API_HEADERS,
@@ -445,13 +486,10 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
       return;
     }
 
-    const authHeader = Array.isArray(req.headers.authorization)
-      ? req.headers.authorization[0]
-      : req.headers.authorization;
     const ownerHeader = Array.isArray(req.headers["x-zerohook-owner"])
       ? req.headers["x-zerohook-owner"][0]
       : req.headers["x-zerohook-owner"];
-    const providedToken = extractOwnerToken(authHeader, ownerHeader);
+    const providedToken = extractOwnerToken(ownerHeader);
 
     if (!providedToken || !timingSafeEqual(providedToken, hub.ownerSecret)) {
       res.writeHead(401, { ...API_HEADERS, "Content-Type": "application/json" });
@@ -493,7 +531,7 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
     url: URL
   ) {
     const clientIp = getClientIp(req);
-    const rl = rateLimiter.check(clientIp);
+    const rl = webhookLimiter.check(normalizeIpKey(clientIp));
     if (!rl.allowed) {
       res.writeHead(429, {
         ...WEBHOOK_CORS_HEADERS,
@@ -631,14 +669,16 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
   });
 
   server.on("close", () => {
-    rateLimiter.close();
+    webhookLimiter.close();
+    sessionLimiter.close();
+    controlLimiter.close();
   });
 
   attachWebSocketServer(
     server,
     hubs,
-    rateLimiter,
-    getClientIp,
+    sessionLimiter,
+    getRateLimitKey,
     heartbeatIntervalMs
   );
 
@@ -657,4 +697,11 @@ if (isMain) {
   server.listen(PORT, HOST, () => {
     console.log(`ZeroHook (zero-storage) listening on http://${HOST}:${PORT}`);
   });
+
+  const shutdown = () => {
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
 }

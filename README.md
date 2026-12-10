@@ -108,8 +108,9 @@ Open `http://localhost:3000`. The container runs as non-root (`USER node`) with 
 
 Environment variables (Node.js / Docker):
 - `PORT` (default `3000`), `HOST` (default `0.0.0.0`)
-- `TRUST_PROXY=true` (opt-in to trust `X-Forwarded-For` / `X-Forwarded-Proto` behind a reverse proxy)
-- `MAX_ENDPOINTS` (default `5000`), `MAX_ENDPOINTS_PER_IP` (default `20`), `RATE_LIMIT_RPM` (default `120` requests/min per IP across `/h/*`, `/ws/*`, and `/api/*`, `0` to disable)
+- `TRUST_PROXY=true` / `TRUSTED_PROXY_HOPS` (default `1` when `TRUST_PROXY=true`; reads the N-th entry from the right of `X-Forwarded-For` to prevent client IP spoofing)
+- `MAX_ENDPOINTS` (default `5000`), `MAX_ENDPOINTS_PER_IP` (default `20`, IPv6 normalized to `/64`)
+- Split per-IP rate limits: `RATE_LIMIT_WEBHOOK_RPM` (default `300` for `/h/*`), `RATE_LIMIT_SESSION_RPM` (default `60` for `/ws/*` & `/api/stream/*`), `RATE_LIMIT_CONTROL_RPM` (default `30` for `/api/config/*`), or `RATE_LIMIT_RPM` to override all three (`0` to disable)
 
 > **Maintainers / Forks**: GitHub Actions automatically publishes multi-arch images to **GHCR** on every push to `main` and `v*.*.*` tag. To also publish to **Docker Hub**, add `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` in your repository Secrets.
 

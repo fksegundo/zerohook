@@ -1,11 +1,13 @@
 import {
   buildWebhookOutcome,
+  CLAIM_OWNER_WINDOW_MS,
   CONFIG_RATE_WINDOW_MS,
   createDefaultConfig,
   extractOwnerToken,
   formatStreamEvent,
   isAllowedWebSocketOrigin,
   isAttachmentWithinLimit,
+  MAX_CLAIM_OWNER_ATTEMPTS_PER_WINDOW,
   MAX_CONFIG_UPDATES_PER_WINDOW,
   MAX_LOCKED_SOCKETS_PER_ENDPOINT,
   MAX_SOCKETS_PER_ENDPOINT,
@@ -61,6 +63,10 @@ export class WebhookHub implements DurableObject {
   private ctx: DurableObjectState;
   private streamListeners = new Set<StreamListener>();
   private configRateBySocket = new WeakMap<
+    WebSocket,
+    { windowStart: number; count: number }
+  >();
+  private claimRateBySocket = new WeakMap<
     WebSocket,
     { windowStart: number; count: number }
   >();
@@ -148,12 +154,50 @@ export class WebhookHub implements DurableObject {
     return { sockets, activeSockets, ownerSecret, config };
   }
 
+  /**
+   * Attempts to apply a new config across all sockets safely.
+   * Pre-validates with V8 conservative size estimator AND tests `serializeAttachment`
+   * on the first socket inside try/catch before broadcasting, rolling back on failure.
+   */
   private applyConfigUpdate(
     nextConfig: EndpointConfig,
     ownerSecret: string,
     sockets: WebSocket[],
     originWs?: WebSocket
-  ): void {
+  ): boolean {
+    const probeAttachment: SocketAttachment = {
+      isOwner: true,
+      locked: false,
+      ownerSecret,
+      config: nextConfig,
+    };
+    if (!isAttachmentWithinLimit(probeAttachment)) {
+      return false;
+    }
+
+    // Dry-run serializeAttachment on a real WebSocket before mutating any state
+    const testSocket = originWs ?? sockets[0];
+    if (testSocket) {
+      const prevAtt = testSocket.deserializeAttachment() as SocketAttachment | null;
+      try {
+        testSocket.serializeAttachment({
+          isOwner: Boolean(prevAtt?.isOwner || testSocket === originWs),
+          locked: false,
+          ownerSecret,
+          config: nextConfig,
+        } satisfies SocketAttachment);
+      } catch {
+        if (prevAtt) {
+          try {
+            testSocket.serializeAttachment(prevAtt);
+          } catch {
+            // Ignore rollback error
+          }
+        }
+        return false;
+      }
+    }
+
     const redacted = redactConfigForObserver(nextConfig);
     let listenerCountChanged = false;
 
@@ -201,6 +245,8 @@ export class WebhookHub implements DurableObject {
     if (listenerCountChanged) {
       this.broadcastActiveListenerCount();
     }
+
+    return true;
   }
 
   private handleWebSocketUpgrade(): Response {
@@ -289,7 +335,6 @@ export class WebhookHub implements DurableObject {
     }
 
     const providedToken = extractOwnerToken(
-      request.headers.get("authorization"),
       request.headers.get("x-zerohook-owner")
     );
 
@@ -311,7 +356,7 @@ export class WebhookHub implements DurableObject {
         return Response.json(
           {
             error:
-              "Unauthorized. Provide the endpoint Owner Token via 'X-ZeroHook-Owner: <token>' or 'Authorization: Bearer <token>'.",
+              "Unauthorized. Provide the endpoint Owner Token via 'X-ZeroHook-Owner: <token>'.",
           },
           { status: 401, headers: API_HEADERS }
         );
@@ -418,7 +463,6 @@ export class WebhookHub implements DurableObject {
     }
 
     const providedToken = extractOwnerToken(
-      request.headers.get("authorization"),
       request.headers.get("x-zerohook-owner")
     );
     if (!providedToken || !timingSafeEqual(providedToken, ownerSecret)) {
@@ -439,13 +483,8 @@ export class WebhookHub implements DurableObject {
     }
 
     const nextConfig = sanitizeConfig(rawBody);
-    const probeAttachment: SocketAttachment = {
-      isOwner: true,
-      locked: false,
-      ownerSecret,
-      config: nextConfig,
-    };
-    if (!isAttachmentWithinLimit(probeAttachment)) {
+    const applied = this.applyConfigUpdate(nextConfig, ownerSecret, sockets);
+    if (!applied) {
       return Response.json(
         {
           error:
@@ -454,8 +493,6 @@ export class WebhookHub implements DurableObject {
         { status: 400, headers: API_HEADERS }
       );
     }
-
-    this.applyConfigUpdate(nextConfig, ownerSecret, sockets);
 
     return Response.json(
       { ok: true, config: nextConfig },
@@ -483,6 +520,22 @@ export class WebhookHub implements DurableObject {
     if (!att || !ownerSecret) return;
 
     if (msg.type === "claim_owner") {
+      const now = Date.now();
+      let rate = this.claimRateBySocket.get(ws);
+      if (!rate || now - rate.windowStart > CLAIM_OWNER_WINDOW_MS) {
+        rate = { windowStart: now, count: 0 };
+        this.claimRateBySocket.set(ws, rate);
+      }
+      rate.count += 1;
+      if (rate.count > MAX_CLAIM_OWNER_ATTEMPTS_PER_WINDOW) {
+        this.send(ws, {
+          type: "error",
+          code: "RATE_LIMITED",
+          message: "Too many unlock attempts; try again later",
+        });
+        return;
+      }
+
       if (
         typeof msg.ownerSecret === "string" &&
         msg.ownerSecret.length > 0 &&
@@ -538,23 +591,20 @@ export class WebhookHub implements DurableObject {
       }
 
       const nextConfig = sanitizeConfig(msg.config);
-      const probeAttachment: SocketAttachment = {
-        isOwner: true,
-        locked: false,
+      const applied = this.applyConfigUpdate(
+        nextConfig,
         ownerSecret,
-        config: nextConfig,
-      };
-      if (!isAttachmentWithinLimit(probeAttachment)) {
+        sockets,
+        ws
+      );
+      if (!applied) {
         this.send(ws, {
           type: "error",
           code: "CONFIG_TOO_LARGE",
           message:
             "Config exceeds the 12 KB Workers session attachment limit. Reduce response body or headers size.",
         });
-        return;
       }
-
-      this.applyConfigUpdate(nextConfig, ownerSecret, sockets, ws);
     }
   }
 

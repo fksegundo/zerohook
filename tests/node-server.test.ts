@@ -207,17 +207,18 @@ describe("Node standalone server integration", () => {
     assert.equal(connected.type, "connected");
     assert.ok(connected.ownerSecret);
 
-    // Without Owner Token, /api/stream must return 401
+    // Without X-ZeroHook-Owner (or with Authorization: Bearer only), /api/stream must return 401
     const unauthStream = await fetch(
-      `${baseUrl}/api/stream/${endpoint}?limit=1&timeout=5&format=jsonl`
+      `${baseUrl}/api/stream/${endpoint}?limit=1&timeout=5&format=jsonl`,
+      { headers: { Authorization: `Bearer ${connected.ownerSecret}` } }
     );
     assert.equal(unauthStream.status, 401);
 
-    // Agent updates config via PUT /api/config/:id using Owner Token
+    // Agent updates config via PUT /api/config/:id using X-ZeroHook-Owner
     const cfgRes = await fetch(`${baseUrl}/api/config/${endpoint}`, {
       method: "PUT",
       headers: {
-        Authorization: `Bearer ${connected.ownerSecret}`,
+        "X-ZeroHook-Owner": connected.ownerSecret,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
@@ -232,11 +233,11 @@ describe("Node standalone server integration", () => {
     });
     assert.equal(cfgRes.status, 200);
 
-    // Agent opens /api/stream/:id?limit=1&timeout=5&format=jsonl with Owner Token
+    // Agent opens /api/stream/:id?limit=1&timeout=5&format=jsonl with X-ZeroHook-Owner
     const streamPromise = fetch(
       `${baseUrl}/api/stream/${endpoint}?limit=1&timeout=5&format=jsonl`,
       {
-        headers: { Authorization: `Bearer ${connected.ownerSecret}` },
+        headers: { "X-ZeroHook-Owner": connected.ownerSecret },
       }
     ).then((r) => r.text());
 
@@ -435,22 +436,34 @@ describe("Node standalone server integration", () => {
       ep1.ws.close();
       ep2.ws.close();
 
-      // 3) Rate limit also applies to /api/stream
-      const rlServer = createZeroHookServer({ rateLimitRpm: 1 });
+      // 3) Separate rate limit buckets: control bucket exhausted does not block webhook bucket
+      const rlServer = createZeroHookServer({
+        webhookRateLimitRpm: 5,
+        sessionRateLimitRpm: 1,
+        controlRateLimitRpm: 1,
+      });
       await new Promise<void>((resolve) =>
         rlServer.listen(0, "127.0.0.1", () => resolve())
       );
       const rlAddr = rlServer.address() as AddressInfo;
       try {
-        const firstReq = await fetch(
+        const firstCtrl = await fetch(
           `http://127.0.0.1:${rlAddr.port}/api/config/nonexistent123`,
           { method: "PUT" }
         );
-        assert.equal(firstReq.status, 404);
-        const secondReq = await fetch(
-          `http://127.0.0.1:${rlAddr.port}/api/stream/ratelimited123`
+        assert.equal(firstCtrl.status, 404);
+        const secondCtrl = await fetch(
+          `http://127.0.0.1:${rlAddr.port}/api/config/nonexistent123`,
+          { method: "PUT" }
         );
-        assert.equal(secondReq.status, 429);
+        assert.equal(secondCtrl.status, 429);
+
+        // Webhook bucket is independent and still allows traffic
+        const hookReq = await fetch(
+          `http://127.0.0.1:${rlAddr.port}/h/independent123`,
+          { method: "POST", body: "{}" }
+        );
+        assert.equal(hookReq.status, 200);
       } finally {
         await new Promise<void>((resolve) => rlServer.close(() => resolve()));
       }

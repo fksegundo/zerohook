@@ -10,6 +10,7 @@ import {
   redactConfigForObserver,
   sanitizeConfig,
 } from "../shared/core.ts";
+import { normalizeIpKey, resolveClientIp } from "../server/ip.ts";
 import { SlidingWindowRateLimiter } from "../server/rateLimit.ts";
 
 describe("sanitizeConfig", () => {
@@ -159,11 +160,46 @@ describe("SlidingWindowRateLimiter", () => {
 });
 
 describe("isAttachmentWithinLimit", () => {
-  it("accepts normal configs and rejects payloads exceeding 12 KB Workers limit", () => {
+  it("accepts normal configs and rejects payloads exceeding 12 KB V8 limit (including non-Latin-1 UTF-16)", () => {
     const small = createDefaultConfig();
     assert.equal(isAttachmentWithinLimit(small), true);
-    const large = createDefaultConfig();
-    large.response.body = "x".repeat(15 * 1024);
-    assert.equal(isAttachmentWithinLimit(large), false);
+
+    const largeAscii = createDefaultConfig();
+    largeAscii.response.body = "x".repeat(15 * 1024);
+    assert.equal(isAttachmentWithinLimit(largeAscii), false);
+
+    // 7 KB ASCII + one non-Latin-1 char (€) -> V8 stores whole string as UTF-16 (~14 KB > 12 KB)
+    const utf16Expanded = createDefaultConfig();
+    utf16Expanded.response.body = "a".repeat(7 * 1024) + "€";
+    assert.equal(isAttachmentWithinLimit(utf16Expanded), false);
+  });
+});
+
+describe("resolveClientIp & normalizeIpKey", () => {
+  it("uses the N-th X-Forwarded-For entry from the right (ignores spoofed left entries)", () => {
+    assert.equal(
+      resolveClientIp("10.0.0.1", "spoofed.1.1.1, 203.0.113.5", 1),
+      "203.0.113.5"
+    );
+    assert.equal(
+      resolveClientIp("10.0.0.1", "spoofed, 203.0.113.5, 198.51.100.2", 2),
+      "203.0.113.5"
+    );
+    assert.equal(
+      resolveClientIp("10.0.0.1", "spoofed, 203.0.113.5", 0),
+      "10.0.0.1"
+    );
+  });
+
+  it("unwraps IPv4-mapped IPv6 and normalizes IPv6 addresses to /64 prefix", () => {
+    assert.equal(normalizeIpKey("::ffff:203.0.113.5"), "203.0.113.5");
+    assert.equal(
+      normalizeIpKey("2001:db8:abcd:1234::1"),
+      "2001:0db8:abcd:1234::/64"
+    );
+    assert.equal(
+      normalizeIpKey("2001:db8:abcd:1234:ffff:ffff:ffff:ffff"),
+      "2001:0db8:abcd:1234::/64"
+    );
   });
 });

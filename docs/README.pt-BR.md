@@ -108,8 +108,9 @@ Acesse `http://localhost:3000`. O container roda sem privilégios de root (`USER
 
 Variáveis de ambiente (Node.js / Docker):
 - `PORT` (padrão `3000`), `HOST` (padrão `0.0.0.0`)
-- `TRUST_PROXY=true` (opt-in para confiar em `X-Forwarded-For` / `X-Forwarded-Proto` atrás de proxy reverso)
-- `MAX_ENDPOINTS` (padrão `5000`), `MAX_ENDPOINTS_PER_IP` (padrão `20`), `RATE_LIMIT_RPM` (padrão `120` req/min por IP em `/h/*`, `/ws/*` e `/api/*`, `0` para desativar)
+- `TRUST_PROXY=true` / `TRUSTED_PROXY_HOPS` (padrão `1` quando `TRUST_PROXY=true`; lê o N-ésimo IP a partir da direita no `X-Forwarded-For` para impedir spoofing)
+- `MAX_ENDPOINTS` (padrão `5000`), `MAX_ENDPOINTS_PER_IP` (padrão `20`, IPv6 normalizado para `/64`)
+- Rate limits separados por rota: `RATE_LIMIT_WEBHOOK_RPM` (padrão `300` em `/h/*`), `RATE_LIMIT_SESSION_RPM` (padrão `60` em `/ws/*` e `/api/stream/*`), `RATE_LIMIT_CONTROL_RPM` (padrão `30` em `/api/config/*`), ou `RATE_LIMIT_RPM` para sobrescrever todos (`0` para desativar)
 
 > **Mantenedores / Forks**: o GitHub Actions publica automaticamente imagens multi-arch no **GHCR** a cada push na `main` e tag `v*.*.*`. Para publicar também no **Docker Hub**, basta configurar os secrets `DOCKERHUB_USERNAME` e `DOCKERHUB_TOKEN` no repositório.
 

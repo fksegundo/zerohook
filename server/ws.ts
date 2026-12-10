@@ -1,9 +1,11 @@
 import type http from "node:http";
 import { WebSocketServer } from "ws";
 import {
+  CLAIM_OWNER_WINDOW_MS,
   CONFIG_RATE_WINDOW_MS,
   ENDPOINT_ID_REGEX,
   isAllowedWebSocketOrigin,
+  MAX_CLAIM_OWNER_ATTEMPTS_PER_WINDOW,
   MAX_CONFIG_UPDATES_PER_WINDOW,
   redactConfigForObserver,
   sanitizeConfig,
@@ -118,6 +120,8 @@ export function attachWebSocketServer(
         isAlive: true,
         configUpdatesWindowStart: Date.now(),
         configUpdatesCount: 0,
+        claimOwnerWindowStart: Date.now(),
+        claimOwnerCount: 0,
       };
       activeHub.sockets.add(peer);
 
@@ -171,6 +175,21 @@ export function attachWebSocketServer(
         }
 
         if (msg.type === "claim_owner") {
+          const now = Date.now();
+          if (now - peer.claimOwnerWindowStart > CLAIM_OWNER_WINDOW_MS) {
+            peer.claimOwnerWindowStart = now;
+            peer.claimOwnerCount = 0;
+          }
+          peer.claimOwnerCount += 1;
+          if (peer.claimOwnerCount > MAX_CLAIM_OWNER_ATTEMPTS_PER_WINDOW) {
+            hubs.sendJson(id, activeHub, peer, {
+              type: "error",
+              code: "RATE_LIMITED",
+              message: "Too many unlock attempts; try again later",
+            });
+            return;
+          }
+
           if (
             typeof msg.ownerSecret === "string" &&
             msg.ownerSecret.length > 0 &&

@@ -13,6 +13,8 @@ export const MAX_ATTACHMENT_BYTES = 12 * 1024; // 12 KB safe cap below CF 16 KB 
 export const MAX_WS_BUFFERED_BYTES = 2 * 1024 * 1024; // 2 MB slow-consumer cutoff
 export const MAX_CONFIG_UPDATES_PER_WINDOW = 20;
 export const CONFIG_RATE_WINDOW_MS = 10_000;
+export const MAX_CLAIM_OWNER_ATTEMPTS_PER_WINDOW = 10;
+export const CLAIM_OWNER_WINDOW_MS = 60_000;
 export const SSE_KEEPALIVE_MS = 15_000;
 export const ENDPOINT_ID_REGEX = /^[a-zA-Z0-9_-]{6,64}$/;
 export const VALID_HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
@@ -134,12 +136,48 @@ export function timingSafeEqual(a: string, b: string): boolean {
  * mitigate Cross-Site WebSocket Hijacking (CSWSH). Non-browser clients
  * that omit Origin are permitted.
  */
+/**
+ * Conservatively estimates V8 structured-clone serialized byte size.
+ * V8 stores strings containing any non-Latin-1 char (> 0xFF) as 2 bytes per UTF-16
+ * code unit, so measuring UTF-8 length alone underestimates strings with €, →, or emoji.
+ */
+export function estimateV8SerializedBytes(value: unknown): number {
+  if (value === null || value === undefined) return 2;
+  if (typeof value === "boolean") return 2;
+  if (typeof value === "number") return 9;
+  if (typeof value === "string") {
+    let isTwoByte = false;
+    for (let i = 0; i < value.length; i++) {
+      if (value.charCodeAt(i) > 0xff) {
+        isTwoByte = true;
+        break;
+      }
+    }
+    return 8 + value.length * (isTwoByte ? 2 : 1);
+  }
+  if (Array.isArray(value)) {
+    let total = 8;
+    for (const item of value) {
+      total += estimateV8SerializedBytes(item);
+    }
+    return total;
+  }
+  if (typeof value === "object") {
+    let total = 8;
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      total += estimateV8SerializedBytes(k) + estimateV8SerializedBytes(v);
+    }
+    return total;
+  }
+  return 8;
+}
+
 export function isAttachmentWithinLimit(
   attachment: unknown,
   maxBytes = MAX_ATTACHMENT_BYTES
 ): boolean {
   try {
-    return new TextEncoder().encode(JSON.stringify(attachment)).byteLength <= maxBytes;
+    return estimateV8SerializedBytes(attachment) <= maxBytes;
   } catch {
     return false;
   }
@@ -511,16 +549,16 @@ export interface StreamOptions {
   timeoutSec: number;
 }
 
+/**
+ * Reads the session Owner Token exclusively from `X-ZeroHook-Owner`
+ * (avoiding `Authorization` which proxies/APMs frequently log and which
+ * could be confused with incoming webhook Bearer authentication).
+ */
 export function extractOwnerToken(
-  authHeader: string | null | undefined,
   ownerHeader: string | null | undefined
 ): string | null {
   if (ownerHeader && ownerHeader.trim().length > 0) {
     return ownerHeader.trim();
-  }
-  if (authHeader && authHeader.startsWith("Bearer ")) {
-    const token = authHeader.slice(7).trim();
-    if (token.length > 0) return token;
   }
   return null;
 }
