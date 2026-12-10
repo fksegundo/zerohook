@@ -7,11 +7,11 @@ import {
   isAllowedWebSocketOrigin,
   MAX_CLAIM_OWNER_ATTEMPTS_PER_WINDOW,
   MAX_CONFIG_UPDATES_PER_WINDOW,
+  parseClientMessage,
   redactConfigForObserver,
   sanitizeConfig,
   timingSafeEqual,
 } from "../shared/core.ts";
-import type { ClientToServerMessage } from "../shared/types.ts";
 import type { HubManager, TrackedSocket } from "./hub.ts";
 import type { SlidingWindowRateLimiter } from "./rateLimit.ts";
 
@@ -162,12 +162,8 @@ export function attachWebSocketServer(
 
       ws.on("message", (raw) => {
         peer.isAlive = true;
-        let msg: ClientToServerMessage;
-        try {
-          msg = JSON.parse(raw.toString("utf8")) as ClientToServerMessage;
-        } catch {
-          return;
-        }
+        const msg = parseClientMessage(raw.toString("utf8"));
+        if (!msg) return;
 
         if (msg.type === "ping") {
           hubs.sendJson(id, activeHub, peer, { type: "pong" });
@@ -191,11 +187,18 @@ export function attachWebSocketServer(
           }
 
           if (
-            typeof msg.ownerSecret === "string" &&
             msg.ownerSecret.length > 0 &&
             timingSafeEqual(msg.ownerSecret, activeHub.ownerSecret)
           ) {
             const wasLocked = peer.locked;
+            if (wasLocked && !hubs.hasCapacityForListener(activeHub, false)) {
+              hubs.sendJson(id, activeHub, peer, {
+                type: "error",
+                code: "CAPACITY_EXCEEDED",
+                message: "Maximum active listeners reached on this endpoint",
+              });
+              return;
+            }
             peer.isOwner = true;
             peer.locked = false;
             hubs.sendJson(id, activeHub, peer, {

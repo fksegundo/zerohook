@@ -11,6 +11,8 @@ import {
   MAX_CONFIG_UPDATES_PER_WINDOW,
   MAX_LOCKED_SOCKETS_PER_ENDPOINT,
   MAX_SOCKETS_PER_ENDPOINT,
+  MAX_WS_BUFFERED_BYTES,
+  parseClientMessage,
   parseStreamOptions,
   readWebStreamWithLimit,
   redactConfigForObserver,
@@ -22,7 +24,6 @@ import {
   type StreamFormat,
 } from "../shared/core";
 import type {
-  ClientToServerMessage,
   EndpointConfig,
   ServerToClientMessage,
   WebhookEvent,
@@ -214,11 +215,30 @@ export class WebhookHub implements DurableObject {
       }
     }
 
+    let activeCount =
+      this.streamListeners.size +
+      sockets.filter((s) => {
+        const a = s.deserializeAttachment() as SocketAttachment | null;
+        return Boolean(a && !a.locked);
+      }).length;
+
     for (const peer of sockets) {
       const peerAtt = peer.deserializeAttachment() as SocketAttachment | null;
       const peerIsOwner = Boolean(peerAtt?.isOwner || peer === originWs);
       const prevLocked = Boolean(peerAtt?.locked);
-      const nextLocked = !peerIsOwner && !nextConfig.allowObservers;
+      let nextLocked = !peerIsOwner && !nextConfig.allowObservers;
+
+      // Enforce active listener invariant when unlocking observers
+      if (prevLocked && !nextLocked) {
+        if (activeCount >= MAX_SOCKETS_PER_ENDPOINT) {
+          nextLocked = true;
+        } else {
+          activeCount += 1;
+        }
+      } else if (!prevLocked && nextLocked) {
+        activeCount = Math.max(0, activeCount - 1);
+      }
+
       if (prevLocked !== nextLocked) listenerCountChanged = true;
 
       peer.serializeAttachment({
@@ -392,6 +412,8 @@ export class WebhookHub implements DurableObject {
       writer.close().catch(() => {});
     };
 
+    let pendingBytes = 0;
+
     const listener: StreamListener = {
       format: opts.format,
       limit: opts.limit,
@@ -399,7 +421,18 @@ export class WebhookHub implements DurableObject {
       isOwner,
       write: (chunk: string) => {
         if (closed) return;
-        writer.write(encoder.encode(chunk)).catch(() => cleanup());
+        const encoded = encoder.encode(chunk);
+        if (pendingBytes + encoded.byteLength > MAX_WS_BUFFERED_BYTES) {
+          cleanup();
+          return;
+        }
+        pendingBytes += encoded.byteLength;
+        writer
+          .write(encoded)
+          .then(() => {
+            pendingBytes = Math.max(0, pendingBytes - encoded.byteLength);
+          })
+          .catch(() => cleanup());
       },
       close: cleanup,
     };
@@ -503,19 +536,16 @@ export class WebhookHub implements DurableObject {
   webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
     if (typeof message !== "string") return;
 
-    let msg: ClientToServerMessage;
-    try {
-      msg = JSON.parse(message) as ClientToServerMessage;
-    } catch {
-      return;
-    }
+    const msg = parseClientMessage(message);
+    if (!msg) return;
 
     if (msg.type === "ping") {
       this.send(ws, { type: "pong" });
       return;
     }
 
-    const { sockets, ownerSecret, config } = this.getSessionState();
+    const { sockets, activeSockets, ownerSecret, config } =
+      this.getSessionState();
     const att = ws.deserializeAttachment() as SocketAttachment | null;
     if (!att || !ownerSecret) return;
 
@@ -537,11 +567,22 @@ export class WebhookHub implements DurableObject {
       }
 
       if (
-        typeof msg.ownerSecret === "string" &&
         msg.ownerSecret.length > 0 &&
         timingSafeEqual(msg.ownerSecret, ownerSecret)
       ) {
         const wasLocked = att.locked;
+        if (
+          wasLocked &&
+          activeSockets.length + this.streamListeners.size >=
+            MAX_SOCKETS_PER_ENDPOINT
+        ) {
+          this.send(ws, {
+            type: "error",
+            code: "CAPACITY_EXCEEDED",
+            message: "Maximum active listeners reached on this endpoint",
+          });
+          return;
+        }
         ws.serializeAttachment({
           isOwner: true,
           locked: false,

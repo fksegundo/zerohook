@@ -1,5 +1,6 @@
 import {
   DEFAULT_ENDPOINT_CONFIG,
+  type ClientToServerMessage,
   type EndpointConfig,
   type WebhookEvent,
 } from "./types.ts";
@@ -605,4 +606,51 @@ export function formatStreamEvent(
     return JSON.stringify({ event: eventName, ...payload }) + "\n";
   }
   return `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+}
+
+/**
+ * Runtime validator for incoming WebSocket client frames.
+ * Safely rejects valid JSON primitives like `null`, `123`, `[]`, or malformed
+ * objects so neither Node.js nor Cloudflare Workers can throw on property access.
+ */
+export function parseClientMessage(raw: string): ClientToServerMessage | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return null;
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  if (obj.type === "ping") {
+    return { type: "ping" };
+  }
+
+  if (obj.type === "claim_owner") {
+    if (typeof obj.ownerSecret !== "string") return null;
+    return { type: "claim_owner", ownerSecret: obj.ownerSecret };
+  }
+
+  if (obj.type === "config") {
+    if (
+      obj.config === null ||
+      typeof obj.config !== "object" ||
+      Array.isArray(obj.config)
+    ) {
+      return null;
+    }
+    return {
+      type: "config",
+      config: obj.config as EndpointConfig,
+      ...(typeof obj.ownerSecret === "string"
+        ? { ownerSecret: obj.ownerSecret }
+        : {}),
+    };
+  }
+
+  return null;
 }

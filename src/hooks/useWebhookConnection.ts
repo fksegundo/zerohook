@@ -109,17 +109,19 @@ export function useWebhookConnection({
       wsRef.current = ws;
 
       ws.addEventListener("open", () => {
+        if (closedByUser || wsRef.current !== ws) return;
         reconnectAttempt = 0;
         setConnectionState("connected");
 
         pingTimer = setInterval(() => {
-          if (ws.readyState === WebSocket.OPEN) {
+          if (wsRef.current === ws && ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: "ping" }));
           }
         }, 25_000);
       });
 
       ws.addEventListener("message", (ev) => {
+        if (closedByUser || wsRef.current !== ws) return;
         if (typeof ev.data !== "string") return;
         try {
           const msg = JSON.parse(ev.data) as ServerToClientMessage;
@@ -198,8 +200,10 @@ export function useWebhookConnection({
 
       ws.addEventListener("close", () => {
         if (pingTimer) clearInterval(pingTimer);
-        wsRef.current = null;
-        if (closedByUser) return;
+        if (wsRef.current === ws) {
+          wsRef.current = null;
+        }
+        if (closedByUser || wsRef.current !== null) return;
 
         setConnectionState("reconnecting");
         reconnectAttempt += 1;
@@ -208,7 +212,9 @@ export function useWebhookConnection({
       });
 
       ws.addEventListener("error", () => {
-        ws.close();
+        if (wsRef.current === ws) {
+          ws.close();
+        }
       });
     };
 
@@ -218,8 +224,9 @@ export function useWebhookConnection({
       closedByUser = true;
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (pingTimer) clearInterval(pingTimer);
-      wsRef.current?.close();
+      const current = wsRef.current;
       wsRef.current = null;
+      current?.close();
     };
   }, [endpointId, ownerStorageKey, sendConfigOverWs]);
 

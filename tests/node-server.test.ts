@@ -292,8 +292,11 @@ describe("Node standalone server integration", () => {
     assert.equal(init1.type, "connected");
     assert.ok(init1.ownerSecret);
 
-    // Send malformed JSON frame -> server must ignore without crashing
+    // Send malformed JSON AND valid JSON `null` -> server must ignore without crashing
     tab1.ws.send("{not valid json!!!");
+    tab1.ws.send("null");
+    tab1.ws.send("[]");
+    tab1.ws.send('{"type":"config","config":null}');
 
     // Keep session alive with a second tab, then reconnect tab1 using saved ownerSecret
     const tab2 = await connectWs(`${wsBaseUrl}/ws/${endpoint}`);

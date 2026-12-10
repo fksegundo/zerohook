@@ -163,6 +163,8 @@ export class HubManager {
 
   cleanupHubIfEmpty(id: string, hub: Hub): void {
     if (hub.sockets.size === 0 && hub.streams.size === 0) {
+      // Guard against stale close callbacks deleting a newly recreated hub with the same ID
+      if (this.hubs.get(id) !== hub) return;
       if (this.hubs.delete(id) && this.maxEndpointsPerIp > 0) {
         const cur = this.hubsByIp.get(hub.creatorIp) ?? 0;
         if (cur <= 1) {
@@ -193,9 +195,23 @@ export class HubManager {
       }
     }
 
+    let activeCount = this.countActiveListeners(hub);
+
     for (const other of Array.from(hub.sockets)) {
       const prevLocked = other.locked;
-      const nextLocked = !other.isOwner && !nextConfig.allowObservers;
+      let nextLocked = !other.isOwner && !nextConfig.allowObservers;
+
+      // Enforce active listener invariant when unlocking observers
+      if (prevLocked && !nextLocked) {
+        if (activeCount >= MAX_SOCKETS_PER_ENDPOINT) {
+          nextLocked = true;
+        } else {
+          activeCount += 1;
+        }
+      } else if (!prevLocked && nextLocked) {
+        activeCount = Math.max(0, activeCount - 1);
+      }
+
       other.locked = nextLocked;
       if (prevLocked !== nextLocked) countChanged = true;
 

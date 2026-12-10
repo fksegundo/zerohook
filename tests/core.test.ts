@@ -7,9 +7,11 @@ import {
   encodeBase64Utf8,
   isAllowedWebSocketOrigin,
   isAttachmentWithinLimit,
+  parseClientMessage,
   redactConfigForObserver,
   sanitizeConfig,
 } from "../shared/core.ts";
+import { HubManager } from "../server/hub.ts";
 import { normalizeIpKey, resolveClientIp } from "../server/ip.ts";
 import { SlidingWindowRateLimiter } from "../server/rateLimit.ts";
 
@@ -201,5 +203,41 @@ describe("resolveClientIp & normalizeIpKey", () => {
       normalizeIpKey("2001:db8:abcd:1234:ffff:ffff:ffff:ffff"),
       "2001:0db8:abcd:1234::/64"
     );
+  });
+});
+
+describe("parseClientMessage", () => {
+  it("safely rejects valid JSON primitives (null, numbers, arrays) and malformed frames", () => {
+    assert.equal(parseClientMessage("null"), null);
+    assert.equal(parseClientMessage("123"), null);
+    assert.equal(parseClientMessage("[]"), null);
+    assert.equal(parseClientMessage('{"type":"claim_owner"}'), null);
+    assert.equal(parseClientMessage('{"type":"config","config":null}'), null);
+    assert.deepEqual(parseClientMessage('{"type":"ping"}'), { type: "ping" });
+    assert.deepEqual(
+      parseClientMessage('{"type":"claim_owner","ownerSecret":"abc"}'),
+      { type: "claim_owner", ownerSecret: "abc" }
+    );
+  });
+});
+
+describe("HubManager lifecycle safety", () => {
+  it("does not delete a newly recreated hub when a stale hub runs cleanupHubIfEmpty", () => {
+    const manager = new HubManager(100, 1024, 20);
+    const first = manager.create("sameid123456", "127.0.0.1");
+    assert.equal(first.ok, true);
+    const oldHub = first.hub;
+
+    // Remove oldHub and recreate a brand-new hub under the same ID
+    manager.cleanupHubIfEmpty("sameid123456", oldHub);
+    assert.equal(manager.get("sameid123456"), undefined);
+
+    const second = manager.create("sameid123456", "127.0.0.1");
+    assert.equal(second.ok, true);
+    const newHub = second.hub;
+
+    // Stale close callback from oldHub fires -> MUST NOT delete newHub
+    manager.cleanupHubIfEmpty("sameid123456", oldHub);
+    assert.equal(manager.get("sameid123456"), newHub);
   });
 });
