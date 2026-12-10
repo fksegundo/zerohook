@@ -109,7 +109,7 @@ Acesse `http://localhost:3000`. O container roda sem privilégios de root (`USER
 Variáveis de ambiente (Node.js / Docker):
 - `PORT` (padrão `3000`), `HOST` (padrão `0.0.0.0`)
 - `TRUST_PROXY=true` (opt-in para confiar em `X-Forwarded-For` / `X-Forwarded-Proto` atrás de proxy reverso)
-- `MAX_ENDPOINTS` (padrão `5000`), `RATE_LIMIT_RPM` (padrão `120` req/min por IP, `0` para desativar)
+- `MAX_ENDPOINTS` (padrão `5000`), `MAX_ENDPOINTS_PER_IP` (padrão `20`), `RATE_LIMIT_RPM` (padrão `120` req/min por IP em `/h/*`, `/ws/*` e `/api/*`, `0` para desativar)
 
 > **Mantenedores / Forks**: o GitHub Actions publica automaticamente imagens multi-arch no **GHCR** a cada push na `main` e tag `v*.*.*`. Para publicar também no **Docker Hub**, basta configurar os secrets `DOCKERHUB_USERNAME` e `DOCKERHUB_TOKEN` no repositório.
 
@@ -150,11 +150,11 @@ Qualquer agente de IA ou script de teste pode escutar e validar webhooks em temp
 ```bash
 # Aguarda 1 webhook (até 30s) em JSONL e encerra automaticamente
 curl -sN "http://localhost:3000/api/stream/<endpoint-id>?limit=1&timeout=30&format=jsonl" \
-  -H "Authorization: Bearer <OWNER_TOKEN>"
+  -H "X-ZeroHook-Owner: <OWNER_TOKEN>"
 
 # Simula erro 500 ou latência durante o teste
 curl -s -X PUT "http://localhost:3000/api/config/<endpoint-id>" \
-  -H "Authorization: Bearer <OWNER_TOKEN>" \
+  -H "X-ZeroHook-Owner: <OWNER_TOKEN>" \
   -H "Content-Type: application/json" \
   -d '{"response":{"statusCode":500,"contentType":"application/json","body":"{\"error\":\"simulated\"}"}}'
 ```
@@ -169,9 +169,9 @@ curl -s -X PUT "http://localhost:3000/api/config/<endpoint-id>" \
 - **Privado por padrão (Owner Token + observadores opt-in)**: a primeira aba conectada recebe um **Owner Token** de sessão (guardado apenas em `sessionStorage`, nunca na URL). Se outra pessoa abrir um endpoint já ativo, o acesso fica **bloqueado** (nenhum payload ou config é exposto) e a tela solicita o Owner Token ou oferece 1 clique para gerar um novo endpoint. O dono pode ativar opcionalmente **observadores somente leitura** (com credenciais mascaradas).
   - *Nota de modelo de ameaça*: como sessões são criadas de forma efêmera na primeira conexão (*first-connector-owns-the-session*), não compartilhe uma URL antes de abri-la primeiro — os IDs gerados têm ~82,7 bits de entropia sem viés via CSPRNG (`36^16`), tornando adivinhação inviável.
 - **Proteção de `Origin` e Backpressure**: upgrades WebSocket validam `Origin` contra `Host` (mitigação de CSWSH), updates de config têm rate limit por socket, e consumidores lentos de WebSocket/stream HTTP que ultrapassarem `2 MB` de buffer de saída são desconectados.
-- **Respostas de webhook isoladas (sandbox)**: toda resposta em `/h/*` força `Content-Security-Policy: sandbox`, `X-Content-Type-Options: nosniff` e `X-Frame-Options: DENY`, além de bloquear `Set-Cookie`, CSP, CORS e headers hop-by-hop contra phishing na mesma origem.
+- **Respostas de webhook isoladas (sandbox)**: toda resposta em `/h/*` força `Content-Security-Policy: sandbox`, `X-Content-Type-Options: nosniff` e `X-Frame-Options: DENY`, além de bloquear `Set-Cookie`, `Location`, `Refresh`, `Content-Disposition`, CSP, CORS e headers hop-by-hop contra phishing na mesma origem, open redirect e downloads forçados.
 - **Headers de segurança na UI**: CSP restritivo (`frame-ancestors 'none'`), `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` (impede vazamento do ID no hash) e `Permissions-Policy`.
-- **Limites contra abuso**: preview truncado em `512 KB`, rejeição rígida `413 Payload Too Large` acima de `2 MB`, tratamento explícito de `aborted` / `readError` (corpos incompletos nunca viram webhooks vazios), máximo de `50` listeners simultâneos por endpoint, além de rate limit $O(1)$ por IP com expiração periódica e teto global de endpoints no Node.js.
+- **Limites contra abuso**: preview truncado em `512 KB`, rejeição rígida `413 Payload Too Large` acima de `2 MB`, tratamento explícito de `aborted` / `readError` (corpos incompletos nunca viram webhooks vazios), máximo de `50` listeners ativos + limite separado de `5` sockets bloqueados por endpoint, timeout máximo de `60s` no stream (com keep-alive SSE a cada `15s`), teto de `12 KB` de config no adaptador Cloudflare Workers, além de rate limit $O(1)$ por IP em `/h/*`, `/ws/*` e `/api/*` e teto de endpoints por IP/global no Node.js.
 - **Auth em tempo constante nativo**: usa `node:crypto.timingSafeEqual` (Node.js) e `crypto.subtle.timingSafeEqual` (Cloudflare Workers) para Bearer tokens, Basic Auth e Owner Tokens; credenciais vazias são tratadas como sem autenticação.
 - **UI protegida contra XSS**: JSON, XML, headers e query params são renderizados como nós React escapados (sem `dangerouslySetInnerHTML`).
 
@@ -184,6 +184,7 @@ Para total transparência sobre os trade-offs de uma arquitetura efêmera e sem 
 3. **Metadados na hibernação da Cloudflare Workers**: no adaptador opcional da Cloudflare Workers, `ws.serializeAttachment()` mantém a config da sessão e o `Owner Token` serializados durante a hibernação enquanto houver pelo menos uma aba aberta. Payloads de webhooks nunca são anexados ou persistidos.
 4. **CORS do navegador no Replay para `localhost`**: o encaminhamento a partir do navegador está sujeito a CORS; se o seu serviço local não liberar CORS, use **Copiar cURL**.
 5. **Terminação TLS em self-hosting**: o servidor Node.js standalone fala HTTP/WS puro. Em produção pública, coloque-o atrás de um proxy reverso com TLS (Caddy, Nginx, Traefik, Cloudflare) e configure `TRUST_PROXY=true`.
+6. **Rate limiting na borda em Cloudflare Workers**: o rate limiter em memória e o teto de endpoints por IP valem para o servidor Node.js. Em deploys públicos na Cloudflare Workers, configure regras de WAF / Rate Limiting na borda para evitar criação abusiva de Durable Objects.
 
 ## Testes de Carga & Benchmarks
 

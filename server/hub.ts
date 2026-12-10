@@ -3,6 +3,7 @@ import type { WebSocket } from "ws";
 import {
   createDefaultConfig,
   formatStreamEvent,
+  MAX_LOCKED_SOCKETS_PER_ENDPOINT,
   MAX_SOCKETS_PER_ENDPOINT,
   MAX_WS_BUFFERED_BYTES,
   redactConfigForObserver,
@@ -34,6 +35,7 @@ export interface StreamListener {
 
 export interface Hub {
   ownerSecret: string;
+  creatorIp: string;
   config: EndpointConfig;
   sockets: Set<TrackedSocket>;
   streams: Set<StreamListener>;
@@ -41,41 +43,68 @@ export interface Hub {
 
 /**
  * Ephemeral in-memory session & fan-out manager.
- * Enforces per-socket bufferedAmount backpressure and global endpoint caps.
+ * Enforces per-socket bufferedAmount backpressure, per-IP hub limits,
+ * separate locked-socket caps, and global endpoint caps.
  */
 export class HubManager {
   readonly hubs = new Map<string, Hub>();
+  private readonly hubsByIp = new Map<string, number>();
   readonly maxEndpoints: number;
+  readonly maxEndpointsPerIp: number;
   readonly maxBufferedBytes: number;
 
   constructor(
     maxEndpoints = 5000,
-    maxBufferedBytes = MAX_WS_BUFFERED_BYTES
+    maxBufferedBytes = MAX_WS_BUFFERED_BYTES,
+    maxEndpointsPerIp = 20
   ) {
     this.maxEndpoints = maxEndpoints;
     this.maxBufferedBytes = maxBufferedBytes;
+    this.maxEndpointsPerIp = maxEndpointsPerIp;
   }
 
   get(id: string): Hub | undefined {
     return this.hubs.get(id);
   }
 
-  create(id: string): Hub | null {
+  create(
+    id: string,
+    creatorIp: string
+  ): { ok: true; hub: Hub } | { ok: false; reason: "global_cap" | "ip_cap" } {
     if (this.hubs.size >= this.maxEndpoints) {
-      return null;
+      return { ok: false, reason: "global_cap" };
+    }
+    if (this.maxEndpointsPerIp > 0) {
+      const currentForIp = this.hubsByIp.get(creatorIp) ?? 0;
+      if (currentForIp >= this.maxEndpointsPerIp) {
+        return { ok: false, reason: "ip_cap" };
+      }
+      this.hubsByIp.set(creatorIp, currentForIp + 1);
     }
     const hub: Hub = {
       ownerSecret: crypto.randomUUID(),
+      creatorIp,
       config: createDefaultConfig(),
       sockets: new Set(),
       streams: new Set(),
     };
     this.hubs.set(id, hub);
-    return hub;
+    return { ok: true, hub };
   }
 
-  hasCapacityForListener(hub: Hub): boolean {
-    return hub.sockets.size + hub.streams.size < MAX_SOCKETS_PER_ENDPOINT;
+  countLockedSockets(hub: Hub): number {
+    let count = 0;
+    for (const p of hub.sockets) {
+      if (p.locked) count += 1;
+    }
+    return count;
+  }
+
+  hasCapacityForListener(hub: Hub, isLocked = false): boolean {
+    if (isLocked) {
+      return this.countLockedSockets(hub) < MAX_LOCKED_SOCKETS_PER_ENDPOINT;
+    }
+    return this.countActiveListeners(hub) < MAX_SOCKETS_PER_ENDPOINT;
   }
 
   countActiveListeners(hub: Hub): number {
@@ -132,7 +161,14 @@ export class HubManager {
 
   cleanupHubIfEmpty(id: string, hub: Hub): void {
     if (hub.sockets.size === 0 && hub.streams.size === 0) {
-      this.hubs.delete(id);
+      if (this.hubs.delete(id) && this.maxEndpointsPerIp > 0) {
+        const cur = this.hubsByIp.get(hub.creatorIp) ?? 0;
+        if (cur <= 1) {
+          this.hubsByIp.delete(hub.creatorIp);
+        } else {
+          this.hubsByIp.set(hub.creatorIp, cur - 1);
+        }
+      }
     }
   }
 

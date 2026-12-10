@@ -15,6 +15,7 @@ import {
   parseStreamOptions,
   sanitizeConfig,
   setTimingSafeEqualImpl,
+  SSE_KEEPALIVE_MS,
   timingSafeEqual,
   UI_SECURITY_HEADERS,
   WEBHOOK_CORS_HEADERS,
@@ -52,6 +53,7 @@ const API_HEADERS: Record<string, string> = {
 export interface ZeroHookServerOptions {
   distClientDir?: string;
   maxEndpoints?: number;
+  maxEndpointsPerIp?: number;
   rateLimitRpm?: number;
   trustProxy?: boolean;
   heartbeatIntervalMs?: number;
@@ -166,6 +168,8 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
   const distClientDir = options.distClientDir ?? DEFAULT_DIST_CLIENT_DIR;
   const maxEndpoints =
     options.maxEndpoints ?? Number(process.env.MAX_ENDPOINTS || 5000);
+  const maxEndpointsPerIp =
+    options.maxEndpointsPerIp ?? Number(process.env.MAX_ENDPOINTS_PER_IP || 20);
   const rateLimitRpm =
     options.rateLimitRpm ?? Number(process.env.RATE_LIMIT_RPM || 120);
   const trustProxy =
@@ -174,7 +178,11 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
   const maxWsBufferedBytes =
     options.maxWsBufferedBytes ?? MAX_WS_BUFFERED_BYTES;
 
-  const hubs = new HubManager(maxEndpoints, maxWsBufferedBytes);
+  const hubs = new HubManager(
+    maxEndpoints,
+    maxWsBufferedBytes,
+    maxEndpointsPerIp
+  );
   const rateLimiter = new SlidingWindowRateLimiter(rateLimitRpm);
 
   function getClientIp(req: http.IncomingMessage): string {
@@ -242,6 +250,18 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
       return;
     }
 
+    const clientIp = getClientIp(req);
+    const rl = rateLimiter.check(clientIp);
+    if (!rl.allowed) {
+      res.writeHead(429, {
+        ...API_HEADERS,
+        "Content-Type": "application/json",
+        "Retry-After": String(rl.retryAfterSec),
+      });
+      res.end(JSON.stringify({ error: "Too Many Requests" }));
+      return;
+    }
+
     const id = url.pathname.slice(12).split("/")[0];
     if (!id || !ENDPOINT_ID_REGEX.test(id)) {
       res.writeHead(400, { ...API_HEADERS, "Content-Type": "application/json" });
@@ -253,16 +273,28 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
     const isNewSession = !hub;
 
     if (isNewSession) {
-      hub = hubs.create(id) ?? undefined;
-      if (!hub) {
-        res.writeHead(503, { ...API_HEADERS, "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "Too many active endpoints" }));
+      const created = hubs.create(id, clientIp);
+      if (!created.ok) {
+        const status = created.reason === "ip_cap" ? 429 : 503;
+        res.writeHead(status, {
+          ...API_HEADERS,
+          "Content-Type": "application/json",
+        });
+        res.end(
+          JSON.stringify({
+            error:
+              created.reason === "ip_cap"
+                ? "Too many active endpoints for this IP"
+                : "Too many active endpoints",
+          })
+        );
         return;
       }
+      hub = created.hub;
     }
 
     const activeHub = hub!;
-    if (!hubs.hasCapacityForListener(activeHub)) {
+    if (!hubs.hasCapacityForListener(activeHub, false)) {
       res.writeHead(429, { ...API_HEADERS, "Content-Type": "application/json" });
       res.end(JSON.stringify({ error: "Too many listeners on this endpoint" }));
       return;
@@ -311,11 +343,13 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
 
     let closed = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
 
     const cleanupStream = () => {
       if (closed) return;
       closed = true;
       if (timer) clearTimeout(timer);
+      if (keepAliveTimer) clearInterval(keepAliveTimer);
       activeHub.streams.delete(listener);
       hubs.cleanupHubIfEmpty(id, activeHub);
       if (hubs.get(id)) hubs.broadcastActiveCount(id, activeHub);
@@ -356,6 +390,13 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
 
     hubs.broadcastActiveCount(id, activeHub);
 
+    if (opts.format === "sse") {
+      keepAliveTimer = setInterval(() => {
+        listener.write(": ping\n\n");
+      }, SSE_KEEPALIVE_MS);
+      keepAliveTimer.unref();
+    }
+
     timer = setTimeout(() => {
       listener.write(
         formatStreamEvent(opts.format, "timeout", {
@@ -376,6 +417,17 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
     if ((req.method || "GET").toUpperCase() !== "PUT") {
       res.writeHead(405, { ...API_HEADERS, "Content-Type": "application/json" });
       res.end(JSON.stringify({ error: "Method Not Allowed" }));
+      return;
+    }
+
+    const rl = rateLimiter.check(getClientIp(req));
+    if (!rl.allowed) {
+      res.writeHead(429, {
+        ...API_HEADERS,
+        "Content-Type": "application/json",
+        "Retry-After": String(rl.retryAfterSec),
+      });
+      res.end(JSON.stringify({ error: "Too Many Requests" }));
       return;
     }
 
@@ -582,7 +634,13 @@ export function createZeroHookServer(options: ZeroHookServerOptions = {}) {
     rateLimiter.close();
   });
 
-  attachWebSocketServer(server, hubs, heartbeatIntervalMs);
+  attachWebSocketServer(
+    server,
+    hubs,
+    rateLimiter,
+    getClientIp,
+    heartbeatIntervalMs
+  );
 
   return server;
 }

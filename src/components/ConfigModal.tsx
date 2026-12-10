@@ -71,8 +71,8 @@ export function ConfigModal({
   const origin =
     typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
   const tokenDisplay = ownerSecret || "<OWNER_TOKEN>";
-  const streamCurl = `curl -sN "${origin}/api/stream/${endpointId}?limit=1&timeout=30&format=jsonl" \\\n  -H "Authorization: Bearer ${tokenDisplay}"`;
-  const configCurl = `curl -s -X PUT "${origin}/api/config/${endpointId}" \\\n  -H "Authorization: Bearer ${tokenDisplay}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"response":{"statusCode":500,"contentType":"application/json","body":"{\\"error\\":\\"simulated\\"}"}}'`;
+  const streamCurl = `curl -sN "${origin}/api/stream/${endpointId}?limit=1&timeout=30&format=jsonl" \\\n  -H "X-ZeroHook-Owner: ${tokenDisplay}"`;
+  const configCurl = `curl -s -X PUT "${origin}/api/config/${endpointId}" \\\n  -H "X-ZeroHook-Owner: ${tokenDisplay}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"response":{"statusCode":500,"contentType":"application/json","body":"{\\"error\\":\\"simulated\\"}"}}'`;
   const aiAgentPrompt = `Use this ZeroHook endpoint to test and validate webhooks in real time (zero server storage):
 - Webhook URL to send requests to: ${webhookUrl}
 - Start listening for the next webhook before triggering the action:

@@ -8,9 +8,12 @@ export const MAX_BODY_BYTES = 512 * 1024; // 512 KB preview cap in RAM
 export const MAX_HARD_BODY_BYTES = 2 * 1024 * 1024; // 2 MB hard reject (413)
 export const MAX_DELAY_MS = 5000;
 export const MAX_SOCKETS_PER_ENDPOINT = 50;
+export const MAX_LOCKED_SOCKETS_PER_ENDPOINT = 5;
+export const MAX_ATTACHMENT_BYTES = 12 * 1024; // 12 KB safe cap below CF 16 KB attachment limit
 export const MAX_WS_BUFFERED_BYTES = 2 * 1024 * 1024; // 2 MB slow-consumer cutoff
 export const MAX_CONFIG_UPDATES_PER_WINDOW = 20;
 export const CONFIG_RATE_WINDOW_MS = 10_000;
+export const SSE_KEEPALIVE_MS = 15_000;
 export const ENDPOINT_ID_REGEX = /^[a-zA-Z0-9_-]{6,64}$/;
 export const VALID_HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 
@@ -26,6 +29,9 @@ export const BLOCKED_RESPONSE_HEADERS = new Set([
   "keep-alive",
   "upgrade",
   "set-cookie",
+  "location",
+  "refresh",
+  "content-disposition",
   "content-security-policy",
   "content-security-policy-report-only",
   "x-content-type-options",
@@ -128,6 +134,17 @@ export function timingSafeEqual(a: string, b: string): boolean {
  * mitigate Cross-Site WebSocket Hijacking (CSWSH). Non-browser clients
  * that omit Origin are permitted.
  */
+export function isAttachmentWithinLimit(
+  attachment: unknown,
+  maxBytes = MAX_ATTACHMENT_BYTES
+): boolean {
+  try {
+    return new TextEncoder().encode(JSON.stringify(attachment)).byteLength <= maxBytes;
+  } catch {
+    return false;
+  }
+}
+
 export function isAllowedWebSocketOrigin(
   originHeader: string | null | undefined,
   hostHeader: string | null | undefined

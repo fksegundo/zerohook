@@ -384,4 +384,79 @@ describe("Node standalone server integration", () => {
       await new Promise<void>((resolve) => cappedServer.close(() => resolve()));
     }
   });
+
+  it("caps locked sockets separately (max 5) and enforces per-IP endpoint cap & WS/API rate limit", async () => {
+    const limitedServer = createZeroHookServer({
+      maxEndpoints: 100,
+      maxEndpointsPerIp: 2,
+      rateLimitRpm: 0,
+    });
+    await new Promise<void>((resolve) =>
+      limitedServer.listen(0, "127.0.0.1", () => resolve())
+    );
+    const addr = limitedServer.address() as AddressInfo;
+    const limBase = `http://127.0.0.1:${addr.port}`;
+    const limWs = `ws://127.0.0.1:${addr.port}`;
+
+    try {
+      // 1) Per-IP cap of 2 endpoints -> 3rd distinct endpoint from same IP gets 429
+      const ep1 = await connectWs(`${limWs}/ws/ipcapone123456`);
+      const ep2 = await connectWs(`${limWs}/ws/ipcaptwo123456`);
+      const ep3Status = await new Promise<number>((resolve) => {
+        const ws = new WsClient(`${limWs}/ws/ipcapthree1234`);
+        ws.on("unexpected-response", (_req, res) =>
+          resolve(res.statusCode ?? 0)
+        );
+        ws.on("open", () => {
+          ws.close();
+          resolve(101);
+        });
+      });
+      assert.equal(ep3Status, 429);
+
+      // 2) Locked sockets cap: 5 locked sockets allowed, 6th gets 429
+      const lockedTabs = [];
+      for (let i = 0; i < 5; i++) {
+        lockedTabs.push(await connectWs(`${limWs}/ws/ipcapone123456`));
+      }
+      const sixthLockedStatus = await new Promise<number>((resolve) => {
+        const ws = new WsClient(`${limWs}/ws/ipcapone123456`);
+        ws.on("unexpected-response", (_req, res) =>
+          resolve(res.statusCode ?? 0)
+        );
+        ws.on("open", () => {
+          ws.close();
+          resolve(101);
+        });
+      });
+      assert.equal(sixthLockedStatus, 429);
+
+      for (const t of lockedTabs) t.ws.close();
+      ep1.ws.close();
+      ep2.ws.close();
+
+      // 3) Rate limit also applies to /api/stream
+      const rlServer = createZeroHookServer({ rateLimitRpm: 1 });
+      await new Promise<void>((resolve) =>
+        rlServer.listen(0, "127.0.0.1", () => resolve())
+      );
+      const rlAddr = rlServer.address() as AddressInfo;
+      try {
+        const firstReq = await fetch(
+          `http://127.0.0.1:${rlAddr.port}/api/config/nonexistent123`,
+          { method: "PUT" }
+        );
+        assert.equal(firstReq.status, 404);
+        const secondReq = await fetch(
+          `http://127.0.0.1:${rlAddr.port}/api/stream/ratelimited123`
+        );
+        assert.equal(secondReq.status, 429);
+      } finally {
+        await new Promise<void>((resolve) => rlServer.close(() => resolve()));
+      }
+    } finally {
+      await new Promise<void>((resolve) => limitedServer.close(() => resolve()));
+    }
+    void limBase;
+  });
 });

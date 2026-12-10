@@ -5,12 +5,15 @@ import {
   extractOwnerToken,
   formatStreamEvent,
   isAllowedWebSocketOrigin,
+  isAttachmentWithinLimit,
   MAX_CONFIG_UPDATES_PER_WINDOW,
+  MAX_LOCKED_SOCKETS_PER_ENDPOINT,
   MAX_SOCKETS_PER_ENDPOINT,
   parseStreamOptions,
   readWebStreamWithLimit,
   redactConfigForObserver,
   sanitizeConfig,
+  SSE_KEEPALIVE_MS,
   timingSafeEqual,
   WEBHOOK_CORS_HEADERS,
   WEBHOOK_SANDBOX_HEADERS,
@@ -208,7 +211,22 @@ export class WebhookHub implements DurableObject {
       config: existingConfig,
     } = this.getSessionState();
 
-    if (sockets.length + this.streamListeners.size >= MAX_SOCKETS_PER_ENDPOINT) {
+    const isFirstListener = existingSecret === null;
+    const ownerSecret = isFirstListener ? crypto.randomUUID() : existingSecret;
+    const config = isFirstListener ? createDefaultConfig() : existingConfig;
+    const locked = !isFirstListener && !config.allowObservers;
+
+    const lockedCount = sockets.length - activeSockets.length;
+    if (locked && lockedCount >= MAX_LOCKED_SOCKETS_PER_ENDPOINT) {
+      return new Response("Too many locked connections on this endpoint", {
+        status: 429,
+      });
+    }
+    if (
+      !locked &&
+      activeSockets.length + this.streamListeners.size >=
+        MAX_SOCKETS_PER_ENDPOINT
+    ) {
       return new Response("Too many listeners on this endpoint", {
         status: 429,
       });
@@ -216,11 +234,6 @@ export class WebhookHub implements DurableObject {
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
-
-    const isFirstListener = existingSecret === null;
-    const ownerSecret = isFirstListener ? crypto.randomUUID() : existingSecret;
-    const config = isFirstListener ? createDefaultConfig() : existingConfig;
-    const locked = !isFirstListener && !config.allowObservers;
 
     this.ctx.acceptWebSocket(server);
     server.serializeAttachment({
@@ -260,13 +273,15 @@ export class WebhookHub implements DurableObject {
 
   private handleApiStream(request: Request, url: URL): Response {
     const {
-      sockets,
       activeSockets,
       ownerSecret: existingSecret,
       config: existingConfig,
     } = this.getSessionState();
 
-    if (sockets.length + this.streamListeners.size >= MAX_SOCKETS_PER_ENDPOINT) {
+    if (
+      activeSockets.length + this.streamListeners.size >=
+      MAX_SOCKETS_PER_ENDPOINT
+    ) {
       return Response.json(
         { error: "Too many listeners on this endpoint" },
         { status: 429, headers: API_HEADERS }
@@ -296,12 +311,16 @@ export class WebhookHub implements DurableObject {
         return Response.json(
           {
             error:
-              "Unauthorized. Provide the endpoint Owner Token via 'Authorization: Bearer <token>' or 'X-ZeroHook-Owner: <token>'.",
+              "Unauthorized. Provide the endpoint Owner Token via 'X-ZeroHook-Owner: <token>' or 'Authorization: Bearer <token>'.",
           },
           { status: 401, headers: API_HEADERS }
         );
       }
       ownerSecret = existingSecret;
+      // Preserve session ownership/config in RAM even if all WebSockets close
+      // while this stream is still active (prevents cross-session leakage)
+      this.streamOnlySecret = existingSecret;
+      this.streamOnlyConfig = existingConfig;
     }
 
     const opts = parseStreamOptions(url, request.headers.get("accept"));
@@ -312,11 +331,13 @@ export class WebhookHub implements DurableObject {
 
     let closed = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
 
     const cleanup = () => {
       if (closed) return;
       closed = true;
       if (timer) clearTimeout(timer);
+      if (keepAliveTimer) clearInterval(keepAliveTimer);
       this.streamListeners.delete(listener);
       if (this.streamListeners.size === 0 && this.ctx.getWebSockets().length === 0) {
         this.streamOnlySecret = null;
@@ -353,6 +374,12 @@ export class WebhookHub implements DurableObject {
         timeoutSec: opts.timeoutSec,
       })
     );
+
+    if (opts.format === "sse") {
+      keepAliveTimer = setInterval(() => {
+        listener.write(": ping\n\n");
+      }, SSE_KEEPALIVE_MS);
+    }
 
     for (const ws of activeSockets) {
       this.send(ws, { type: "listeners", listeners: totalActive });
@@ -412,6 +439,22 @@ export class WebhookHub implements DurableObject {
     }
 
     const nextConfig = sanitizeConfig(rawBody);
+    const probeAttachment: SocketAttachment = {
+      isOwner: true,
+      locked: false,
+      ownerSecret,
+      config: nextConfig,
+    };
+    if (!isAttachmentWithinLimit(probeAttachment)) {
+      return Response.json(
+        {
+          error:
+            "Config exceeds the 12 KB Workers session attachment limit. Reduce response body or headers size.",
+        },
+        { status: 400, headers: API_HEADERS }
+      );
+    }
+
     this.applyConfigUpdate(nextConfig, ownerSecret, sockets);
 
     return Response.json(
@@ -495,11 +538,32 @@ export class WebhookHub implements DurableObject {
       }
 
       const nextConfig = sanitizeConfig(msg.config);
+      const probeAttachment: SocketAttachment = {
+        isOwner: true,
+        locked: false,
+        ownerSecret,
+        config: nextConfig,
+      };
+      if (!isAttachmentWithinLimit(probeAttachment)) {
+        this.send(ws, {
+          type: "error",
+          code: "CONFIG_TOO_LARGE",
+          message:
+            "Config exceeds the 12 KB Workers session attachment limit. Reduce response body or headers size.",
+        });
+        return;
+      }
+
       this.applyConfigUpdate(nextConfig, ownerSecret, sockets, ws);
     }
   }
 
-  webSocketClose(ws: WebSocket): void {
+  webSocketClose(ws: WebSocket, code: number, reason: string): void {
+    try {
+      ws.close(code, reason);
+    } catch {
+      // Already closed
+    }
     this.broadcastActiveListenerCount(ws);
   }
 

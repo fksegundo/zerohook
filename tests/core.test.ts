@@ -6,6 +6,7 @@ import {
   createDefaultConfig,
   encodeBase64Utf8,
   isAllowedWebSocketOrigin,
+  isAttachmentWithinLimit,
   redactConfigForObserver,
   sanitizeConfig,
 } from "../shared/core.ts";
@@ -21,6 +22,9 @@ describe("sanitizeConfig", () => {
         delayMs: 100,
         headers: [
           { key: "Set-Cookie", value: "sid=evil" },
+          { key: "Location", value: "https://phishing.example" },
+          { key: "Refresh", value: "0; url=https://phishing.example" },
+          { key: "Content-Disposition", value: "attachment; filename=malware.exe" },
           { key: "Content-Security-Policy", value: "default-src *" },
           { key: "Access-Control-Allow-Origin", value: "https://evil.test" },
           { key: "X-Frame-Options", value: "ALLOWALL" },
@@ -151,5 +155,15 @@ describe("SlidingWindowRateLimiter", () => {
     rl.evictExpired(t0 + 6000);
     assert.equal(rl.size(), 0);
     rl.close();
+  });
+});
+
+describe("isAttachmentWithinLimit", () => {
+  it("accepts normal configs and rejects payloads exceeding 12 KB Workers limit", () => {
+    const small = createDefaultConfig();
+    assert.equal(isAttachmentWithinLimit(small), true);
+    const large = createDefaultConfig();
+    large.response.body = "x".repeat(15 * 1024);
+    assert.equal(isAttachmentWithinLimit(large), false);
   });
 });

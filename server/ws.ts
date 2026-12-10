@@ -11,10 +11,13 @@ import {
 } from "../shared/core.ts";
 import type { ClientToServerMessage } from "../shared/types.ts";
 import type { HubManager, TrackedSocket } from "./hub.ts";
+import type { SlidingWindowRateLimiter } from "./rateLimit.ts";
 
 export function attachWebSocketServer(
   server: http.Server,
   hubs: HubManager,
+  rateLimiter: SlidingWindowRateLimiter,
+  getClientIp: (req: http.IncomingMessage) => string,
   heartbeatIntervalMs = 30_000
 ): void {
   const wss = new WebSocketServer({ noServer: true });
@@ -64,6 +67,16 @@ export function attachWebSocketServer(
       return;
     }
 
+    const clientIp = getClientIp(req);
+    const rl = rateLimiter.check(clientIp);
+    if (!rl.allowed) {
+      socket.write(
+        `HTTP/1.1 429 Too Many Requests\r\nRetry-After: ${rl.retryAfterSec}\r\n\r\n`
+      );
+      socket.destroy();
+      return;
+    }
+
     const id = url.pathname.slice(4).split("/")[0];
     if (!id || !ENDPOINT_ID_REGEX.test(id)) {
       socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
@@ -75,16 +88,22 @@ export function attachWebSocketServer(
     const isFirstListener = !hub;
 
     if (isFirstListener) {
-      hub = hubs.create(id) ?? undefined;
-      if (!hub) {
-        socket.write("HTTP/1.1 503 Service Unavailable\r\n\r\n");
+      const created = hubs.create(id, clientIp);
+      if (!created.ok) {
+        socket.write(
+          created.reason === "ip_cap"
+            ? "HTTP/1.1 429 Too Many Requests\r\n\r\n"
+            : "HTTP/1.1 503 Service Unavailable\r\n\r\n"
+        );
         socket.destroy();
         return;
       }
+      hub = created.hub;
     }
 
     const activeHub = hub!;
-    if (!hubs.hasCapacityForListener(activeHub)) {
+    const willBeLocked = !isFirstListener && !activeHub.config.allowObservers;
+    if (!hubs.hasCapacityForListener(activeHub, willBeLocked)) {
       socket.write("HTTP/1.1 429 Too Many Requests\r\n\r\n");
       socket.destroy();
       return;
