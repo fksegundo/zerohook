@@ -8,6 +8,11 @@ updates:
     cooldown:
       default-days: 7
     open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: "vite"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@vitejs/plugin-react"
+        update-types: ["version-update:semver-major"]
     groups:
       dev-dependencies:
         dependency-type: "development"
@@ -36,3 +41,6 @@ updates:
     cooldown:
       default-days: 7
     open-pull-requests-limit: 2
+    ignore:
+      - dependency-name: "node"
+        versions: ["25.x"]
