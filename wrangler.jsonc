@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "zerohook",
+  "main": "worker/index.ts",
+  "compatibility_date": "2025-05-01",
+  "assets": {
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/h/*", "/ws/*"]
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "WEBHOOK_HUB",
+        "class_name": "WebhookHub"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["WebhookHub"]
+    }
+  ]
+}

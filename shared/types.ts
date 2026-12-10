@@ -1,0 +1,79 @@
+export type AuthType = "none" | "basic" | "bearer";
+
+export interface AuthConfig {
+  type: AuthType;
+  username: string;
+  password: string;
+  token: string;
+}
+
+export interface CustomHeader {
+  key: string;
+  value: string;
+}
+
+export interface ResponseConfig {
+  statusCode: number;
+  contentType: string;
+  body: string;
+  headers: CustomHeader[];
+  delayMs: number;
+}
+
+export interface EndpointConfig {
+  auth: AuthConfig;
+  response: ResponseConfig;
+}
+
+export interface ResponseSentSummary {
+  statusCode: number;
+  contentType: string;
+  headers: Record<string, string>;
+  body: string;
+  delayMs: number;
+}
+
+export interface WebhookEvent {
+  id: string;
+  timestamp: string;
+  method: string;
+  url: string;
+  path: string;
+  query: Record<string, string>;
+  headers: Record<string, string>;
+  body: string;
+  bodySize: number;
+  isTruncated: boolean;
+  contentType: string;
+  clientIp: string;
+  country: string | null;
+  authStatus: "none" | "authorized" | "unauthorized";
+  responseSent: ResponseSentSummary;
+}
+
+export type ClientToServerMessage =
+  | { type: "config"; config: EndpointConfig }
+  | { type: "ping" };
+
+export type ServerToClientMessage =
+  | { type: "connected"; listeners: number }
+  | { type: "listeners"; listeners: number }
+  | { type: "config_ack" }
+  | { type: "webhook"; payload: WebhookEvent }
+  | { type: "pong" };
+
+export const DEFAULT_ENDPOINT_CONFIG: EndpointConfig = {
+  auth: {
+    type: "none",
+    username: "",
+    password: "",
+    token: "",
+  },
+  response: {
+    statusCode: 200,
+    contentType: "application/json",
+    body: JSON.stringify({ ok: true, received: true }, null, 2),
+    headers: [],
+    delayMs: 0,
+  },
+};
