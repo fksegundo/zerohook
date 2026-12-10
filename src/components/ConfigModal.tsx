@@ -18,9 +18,12 @@ import type { AuthType, EndpointConfig } from "../../shared/types";
 import { useI18n } from "../i18n";
 import { generateRandomToken } from "../utils/format";
 
+export type ConfigTab = "response" | "auth" | "forward" | "ai";
+
 interface ConfigModalProps {
   open: boolean;
   onClose: () => void;
+  initialTab?: ConfigTab;
   endpointId: string;
   webhookUrl: string;
   isOwner: boolean;
@@ -44,6 +47,7 @@ const CONTENT_TYPE_PRESETS = [
 export function ConfigModal({
   open,
   onClose,
+  initialTab = "response",
   endpointId,
   webhookUrl,
   isOwner,
@@ -56,7 +60,7 @@ export function ConfigModal({
   onChangeAutoForward,
 }: ConfigModalProps) {
   const { t } = useI18n();
-  const [tab, setTab] = useState<"response" | "auth" | "forward" | "ai">("response");
+  const [tab, setTab] = useState<ConfigTab>(initialTab);
   const [showSecret, setShowSecret] = useState(false);
   const [showOwnerToken, setShowOwnerToken] = useState(false);
   const [copiedOwner, setCopiedOwner] = useState(false);
@@ -374,6 +378,88 @@ export function ConfigModal({
 
           {tab === "auth" && (
             <fieldset disabled={!isOwner} className="space-y-5 disabled:opacity-60">
+              {/* Session Access: Owner Token + Opt-in Observers (top priority) */}
+              {isOwner && (
+                <div className="space-y-3 rounded-xl border border-emerald-500/20 bg-emerald-500/[0.03] p-4">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-100">
+                    <KeyRound className="h-3.5 w-3.5 text-emerald-400" />
+                    {t.sessionAccessTitle}
+                  </div>
+
+                  {ownerSecret && (
+                    <div className="space-y-1.5 rounded-lg border border-zinc-800 bg-zinc-950/70 p-3">
+                      <label className="block text-xs font-medium text-zinc-300">
+                        {t.ownerTokenLabel}
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          type={showOwnerToken ? "text" : "password"}
+                          readOnly
+                          value={ownerSecret}
+                          className="flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 font-mono text-xs text-zinc-100 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowOwnerToken((s) => !s)}
+                          className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 text-zinc-400 hover:text-zinc-200"
+                        >
+                          {showOwnerToken ? (
+                            <EyeOff className="h-4 w-4" />
+                          ) : (
+                            <Eye className="h-4 w-4" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(ownerSecret);
+                              setCopiedOwner(true);
+                              setTimeout(() => setCopiedOwner(false), 1600);
+                            } catch {
+                              // Ignore
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 text-xs text-zinc-200 hover:bg-zinc-800"
+                        >
+                          {copiedOwner ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-400" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                          {copiedOwner ? t.copied : t.copy}
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-zinc-500">
+                        {t.ownerTokenHelp}
+                      </p>
+                    </div>
+                  )}
+
+                  <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-zinc-800 bg-zinc-950/70 p-3">
+                    <input
+                      type="checkbox"
+                      checked={config.allowObservers}
+                      onChange={(e) =>
+                        onChangeConfig({
+                          ...config,
+                          allowObservers: e.target.checked,
+                        })
+                      }
+                      className="mt-0.5 h-4 w-4 rounded border-zinc-600 accent-emerald-500"
+                    />
+                    <div>
+                      <div className="text-xs font-medium text-zinc-200">
+                        {t.allowObserversTitle}
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-zinc-400">
+                        {t.allowObserversDesc}
+                      </p>
+                    </div>
+                  </label>
+                </div>
+              )}
+
               <div className="grid grid-cols-3 gap-2">
                 {(
                   [
@@ -531,88 +617,6 @@ export function ConfigModal({
               {config.auth.type === "none" && (
                 <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/40 p-4 text-xs text-zinc-400">
                   {t.authNoneInfo}
-                </div>
-              )}
-
-              {/* Session Access: Owner Token + Opt-in Observers */}
-              {isOwner && (
-                <div className="space-y-3 border-t border-zinc-800 pt-4">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-200">
-                    <KeyRound className="h-3.5 w-3.5 text-emerald-400" />
-                    {t.sessionAccessTitle}
-                  </div>
-
-                  {ownerSecret && (
-                    <div className="space-y-1.5 rounded-lg border border-zinc-800 bg-zinc-950/60 p-3.5">
-                      <label className="block text-xs font-medium text-zinc-300">
-                        {t.ownerTokenLabel}
-                      </label>
-                      <div className="flex gap-2">
-                        <input
-                          type={showOwnerToken ? "text" : "password"}
-                          readOnly
-                          value={ownerSecret}
-                          className="flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 font-mono text-xs text-zinc-100 focus:outline-none"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowOwnerToken((s) => !s)}
-                          className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 text-zinc-400 hover:text-zinc-200"
-                        >
-                          {showOwnerToken ? (
-                            <EyeOff className="h-4 w-4" />
-                          ) : (
-                            <Eye className="h-4 w-4" />
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            try {
-                              await navigator.clipboard.writeText(ownerSecret);
-                              setCopiedOwner(true);
-                              setTimeout(() => setCopiedOwner(false), 1600);
-                            } catch {
-                              // Ignore
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 text-xs text-zinc-200 hover:bg-zinc-800"
-                        >
-                          {copiedOwner ? (
-                            <Check className="h-3.5 w-3.5 text-emerald-400" />
-                          ) : (
-                            <Copy className="h-3.5 w-3.5" />
-                          )}
-                          {copiedOwner ? t.copied : t.copy}
-                        </button>
-                      </div>
-                      <p className="text-[11px] text-zinc-500">
-                        {t.ownerTokenHelp}
-                      </p>
-                    </div>
-                  )}
-
-                  <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-zinc-800 bg-zinc-950/60 p-3.5">
-                    <input
-                      type="checkbox"
-                      checked={config.allowObservers}
-                      onChange={(e) =>
-                        onChangeConfig({
-                          ...config,
-                          allowObservers: e.target.checked,
-                        })
-                      }
-                      className="mt-0.5 h-4 w-4 rounded border-zinc-600 accent-emerald-500"
-                    />
-                    <div>
-                      <div className="text-xs font-medium text-zinc-200">
-                        {t.allowObserversTitle}
-                      </div>
-                      <p className="mt-0.5 text-[11px] text-zinc-400">
-                        {t.allowObserversDesc}
-                      </p>
-                    </div>
-                  </label>
                 </div>
               )}
             </fieldset>

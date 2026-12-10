@@ -3,6 +3,7 @@ import {
   Activity,
   Bell,
   BellOff,
+  Bot,
   Check,
   Copy,
   Download,
@@ -14,6 +15,7 @@ import {
   Settings,
   Shield,
   Trash2,
+  Users,
   Volume2,
   VolumeX,
   Wifi,
@@ -25,7 +27,7 @@ import {
   type ServerToClientMessage,
   type WebhookEvent,
 } from "../shared/types";
-import { ConfigModal } from "./components/ConfigModal";
+import { ConfigModal, type ConfigTab } from "./components/ConfigModal";
 import { RequestDetail } from "./components/RequestDetail";
 import {
   I18nContext,
@@ -86,6 +88,12 @@ export default function App() {
   const [unlockInput, setUnlockInput] = useState("");
   const [unlockError, setUnlockError] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
+  const [configTab, setConfigTab] = useState<ConfigTab>("response");
+
+  const openConfig = (tab: ConfigTab) => {
+    setConfigTab(tab);
+    setConfigOpen(true);
+  };
 
   // Forwarding settings (kept only in memory)
   const [forwardUrl, setForwardUrl] = useState("http://localhost:3000/webhook");
@@ -655,6 +663,41 @@ export default function App() {
               </span>
             </button>
 
+            {/* Private / Owner Token shortcut */}
+            <button
+              type="button"
+              onClick={() => openConfig("auth")}
+              title={t.privateBtnTitle}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                config.allowObservers
+                  ? "border-sky-500/40 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20"
+                  : "border-emerald-500/35 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
+              }`}
+            >
+              {config.allowObservers ? (
+                <Users className="h-3.5 w-3.5" />
+              ) : (
+                <Lock className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden md:inline">
+                {config.allowObservers ? t.observersBtn : t.privateBtn}
+              </span>
+              {config.auth.type !== "none" && (
+                <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+              )}
+            </button>
+
+            {/* AI Agent / CLI shortcut */}
+            <button
+              type="button"
+              onClick={() => openConfig("ai")}
+              title={t.aiAgentBtnTitle}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/35 bg-violet-500/10 px-2.5 py-1.5 text-xs font-medium text-violet-300 transition hover:bg-violet-500/20"
+            >
+              <Bot className="h-3.5 w-3.5" />
+              <span className="hidden lg:inline">{t.aiAgentBtn}</span>
+            </button>
+
             {/* Opt-in Notifications */}
             <button
               type="button"
@@ -716,18 +759,12 @@ export default function App() {
             {/* Config Modal Button */}
             <button
               type="button"
-              onClick={() => setConfigOpen(true)}
+              onClick={() => openConfig("response")}
               className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800"
             >
-              {config.auth.type !== "none" ? (
-                <Lock className="h-3.5 w-3.5 text-amber-400" />
-              ) : (
-                <Settings className="h-3.5 w-3.5 text-zinc-400" />
-              )}
-              <span className="hidden sm:inline">{t.configure}</span>
-              {(config.auth.type !== "none" ||
-                config.response.statusCode !== 200 ||
-                autoForward) && (
+              <Settings className="h-3.5 w-3.5 text-zinc-400" />
+              <span className="hidden xl:inline">{t.configure}</span>
+              {(config.response.statusCode !== 200 || autoForward) && (
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
               )}
             </button>
@@ -1034,7 +1071,15 @@ export default function App() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setConfigOpen(true)}
+                      onClick={() => openConfig("ai")}
+                      className="inline-flex items-center gap-2 rounded-lg border border-violet-500/35 bg-violet-500/10 px-4 py-2 text-xs font-medium text-violet-200 transition hover:bg-violet-500/20"
+                    >
+                      <Bot className="h-4 w-4 text-violet-400" />
+                      {t.connectAiAgent}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openConfig("auth")}
                       className="inline-flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-2 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800"
                     >
                       <Settings className="h-4 w-4 text-zinc-400" />
@@ -1050,8 +1095,10 @@ export default function App() {
 
         {/* Config Modal */}
         <ConfigModal
+          key={`${configOpen ? "open" : "closed"}-${configTab}`}
           open={configOpen}
           onClose={() => setConfigOpen(false)}
+          initialTab={configTab}
           endpointId={endpointId}
           webhookUrl={webhookUrl}
           isOwner={isOwner}

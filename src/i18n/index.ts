@@ -154,6 +154,12 @@ const translations = {
     aiCopyPrompt: "Copy prompt",
     aiOwnerOnlyHint:
       "Connect as the endpoint owner to see the pre-filled Owner Token in these commands.",
+    privateBtn: "Private",
+    observersBtn: "Observers ON",
+    privateBtnTitle: "Session privacy, Owner Token & authentication settings",
+    aiAgentBtn: "AI Agent",
+    aiAgentBtnTitle: "Connect an AI Agent or CLI via live JSONL/SSE stream",
+    connectAiAgent: "Connect AI Agent",
   },
   "pt-BR": {
     zeroStorageBadge: "0% Storage",
@@ -306,6 +312,12 @@ const translations = {
     aiCopyPrompt: "Copiar prompt",
     aiOwnerOnlyHint:
       "Conecte-se como dono do endpoint para ver o Owner Token preenchido automaticamente nestes comandos.",
+    privateBtn: "Privado",
+    observersBtn: "Observadores ON",
+    privateBtnTitle: "Privacidade da sessão, Owner Token e autenticação",
+    aiAgentBtn: "AI Agent",
+    aiAgentBtnTitle: "Conectar Agente de IA ou CLI via stream JSONL/SSE ao vivo",
+    connectAiAgent: "Conectar Agente de IA",
   },
 } as const;
 
