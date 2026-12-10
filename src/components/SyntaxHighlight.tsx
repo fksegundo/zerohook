@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { useI18n } from "../i18n";
 
 interface SyntaxHighlightProps {
   content: string;
@@ -138,6 +139,7 @@ export function SyntaxHighlight({
   contentType,
   mode,
 }: SyntaxHighlightProps) {
+  const { t } = useI18n();
   const parsed = useMemo(() => {
     if (!content) return { kind: "empty" as const };
     if (mode === "raw") return { kind: "raw" as const, text: content };
@@ -167,7 +169,7 @@ export function SyntaxHighlight({
   if (parsed.kind === "empty") {
     return (
       <div className="rounded-lg border border-zinc-800/80 bg-zinc-900/40 p-6 text-center text-sm text-zinc-500">
-        Nenhum body enviado nesta requisição.
+        {t.noBody}
       </div>
     );
   }
@@ -178,8 +180,8 @@ export function SyntaxHighlight({
         <table className="w-full text-left text-xs">
           <thead className="border-b border-zinc-800 bg-zinc-900/70 text-zinc-400">
             <tr>
-              <th className="px-3 py-2 font-medium w-1/3">Campo</th>
-              <th className="px-3 py-2 font-medium">Valor</th>
+              <th className="px-3 py-2 font-medium w-1/3">{t.colField}</th>
+              <th className="px-3 py-2 font-medium">{t.colValue}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-zinc-800/70 font-mono">

@@ -1,0 +1,292 @@
+import { createContext, useContext } from "react";
+
+export type Locale = "en" | "pt-BR";
+
+const translations = {
+  en: {
+    zeroStorageBadge: "0% Storage",
+    live: "Live",
+    tabSingular: "tab",
+    tabPlural: "tabs",
+    connecting: "Connecting...",
+    reconnecting: "Reconnecting...",
+    copy: "Copy",
+    copied: "Copied",
+    newUrlTitle: "Generate new endpoint URL",
+    test: "Test",
+    sending: "Sending...",
+    sent: "Sent!",
+    testTitle: "Send a test webhook to this URL",
+    notify: "Notify",
+    notifyOn: "Alerts ON",
+    blocked: "Blocked",
+    notifyUnsupported: "Browser notifications are not supported",
+    notifyDenied: "Notifications are blocked in browser settings",
+    notifyDisableTitle: "Notifications enabled (click to disable)",
+    notifyEnableTitle: "Enable browser notifications (opt-in)",
+    soundOnTitle: "Alert sound enabled",
+    soundOffTitle: "Enable subtle alert sound on incoming webhooks",
+    configure: "Configure",
+    searchPlaceholder: "Filter path, headers, body...",
+    waitingRequests: "Waiting for requests...",
+    noMatchingRequests: "No requests match your filter.",
+    nothingStoredHint: "Nothing is stored on the server.",
+    reqInMemorySingular: "req in memory",
+    reqInMemoryPlural: "reqs in memory",
+    exportJsonTitle: "Export in-memory requests as JSON",
+    clearAllTitle: "Clear all requests",
+    emptyBadge: "100% Pass-Through • Zero Server Storage",
+    emptyTitle: "Your webhook endpoint is ready",
+    emptyDescPrefix: "Send any HTTP request to the URL above (including subpaths like",
+    emptyDescSuffix:
+      "). The server only relays payloads in real time over WebSockets — nothing is written to disk or a database.",
+    quickStartCurl: "Quick test with cURL",
+    sendTestNow: "Send test request now",
+    configureAuthResponse: "Configure Auth / Response",
+    now: "now",
+
+    // RequestDetail
+    authOk: "Auth OK",
+    authUnauthorized: "401 Unauthorized",
+    copyCurl: "Copy cURL",
+    curlCopied: "cURL copied!",
+    forwardReplay: "Forward (Replay)",
+    returnedStatus: "Status returned:",
+    forwardLabel: "Forward this webhook to another URL (e.g. your local server):",
+    forwardBtn: "Forward",
+    forwardFailedPrefix: "Forward failed",
+    forwardCorsHint: "Make sure your local server is running and allows CORS",
+    forwardCorsOrUse: ", or use",
+    tabBody: "Body",
+    tabHeaders: "Headers",
+    tabQuery: "Query",
+    tabResponse: "Response Sent",
+    formatted: "Formatted",
+    raw: "Raw",
+    truncatedNotice:
+      "Payload truncated at 512 KB to protect session memory (original size:",
+    noBody: "No body sent in this request.",
+    colField: "Field",
+    colHeader: "Header",
+    colParam: "Parameter",
+    colValue: "Value",
+    copyValueTitle: "Copy value",
+    noQueryParams: "No query parameters in this request.",
+    statusLabel: "Status:",
+    delayLabel: "Delay:",
+    responseBodyReturned: "Returned Body",
+    responseHeadersReturned: "Returned Headers",
+
+    // ConfigModal
+    configTitle: "Endpoint Settings",
+    configSubtitle: "Held only in RAM during the active session — never written to disk.",
+    close: "Close",
+    configTabResponse: "HTTP Response",
+    configTabAuth: "Authentication",
+    configTabForward: "Forward / Localhost",
+    statusCode: "Status Code",
+    contentType: "Content-Type",
+    artificialDelay: "Artificial delay (latency)",
+    customHeaders: "Custom Headers",
+    addHeader: "Add header",
+    noExtraHeaders: "No extra headers configured.",
+    headerValuePlaceholder: "value",
+    removeHeader: "Remove header",
+    responseBody: "Response Body",
+    authNoneLabel: "Public",
+    authNoneDesc: "No authentication",
+    authBearerLabel: "Bearer Token",
+    authBearerDesc: "Static token",
+    authBasicLabel: "Basic Auth",
+    authBasicDesc: "Username & password",
+    staticBearerToken: "Static Bearer Token",
+    generateRandomToken: "Generate random token",
+    bearerHintBefore: "Requests without",
+    bearerHintMiddle: "will receive",
+    bearerHintAfter: "and still appear flagged in the inspector for debugging.",
+    username: "Username",
+    password: "Password",
+    basicHintBefore: "Constant-time validation via",
+    basicHintAfter: ". Credentials are never stored in any database.",
+    authNoneInfo:
+      "Anyone with the endpoint URL can send requests without an Authorization header.",
+    defaultTargetUrl: "Default target URL (e.g. local backend)",
+    autoForwardTitle: "Auto-forward incoming requests",
+    autoForwardDesc:
+      "When enabled, every authorized request received in this tab is automatically forwarded from your browser to the URL above.",
+    corsTipTitle: "CORS tip for localhost:",
+    corsTipBefore:
+      "since forwarding runs directly from your browser (without going through an external server), your service at",
+    corsTipMiddle: "must allow CORS",
+    corsTipAfter: ". If CORS is not enabled, use",
+    corsTipEnd: "on any request.",
+    done: "Done",
+  },
+  "pt-BR": {
+    zeroStorageBadge: "0% Storage",
+    live: "Live",
+    tabSingular: "aba",
+    tabPlural: "abas",
+    connecting: "Conectando...",
+    reconnecting: "Reconectando...",
+    copy: "Copiar",
+    copied: "Copiado",
+    newUrlTitle: "Gerar nova URL",
+    test: "Testar",
+    sending: "Enviando...",
+    sent: "Enviado!",
+    testTitle: "Enviar um webhook de teste para esta URL",
+    notify: "Notificar",
+    notifyOn: "Notif. ON",
+    blocked: "Bloqueado",
+    notifyUnsupported: "Notificações não suportadas neste navegador",
+    notifyDenied: "Notificações bloqueadas nas permissões do navegador",
+    notifyDisableTitle: "Notificações ativadas (clique para desativar)",
+    notifyEnableTitle: "Ativar notificações no navegador (opt-in)",
+    soundOnTitle: "Som de alerta ativado",
+    soundOffTitle: "Ativar som discreto ao receber webhook",
+    configure: "Configurar",
+    searchPlaceholder: "Filtrar path, headers, body...",
+    waitingRequests: "Aguardando requisições...",
+    noMatchingRequests: "Nenhuma requisição corresponde ao filtro.",
+    nothingStoredHint: "Nada é armazenado no servidor.",
+    reqInMemorySingular: "req em memória",
+    reqInMemoryPlural: "reqs em memória",
+    exportJsonTitle: "Exportar requisições da memória como JSON",
+    clearAllTitle: "Limpar todas as requisições",
+    emptyBadge: "100% Pass-Through • Zero Retenção no Servidor",
+    emptyTitle: "Seu endpoint de webhook está pronto",
+    emptyDescPrefix: "Envie qualquer requisição HTTP para a URL acima (incluindo subpaths como",
+    emptyDescSuffix:
+      "). O servidor apenas repassa em tempo real via WebSocket — nenhum dado é salvo em disco ou banco.",
+    quickStartCurl: "Teste rápido com cURL",
+    sendTestNow: "Disparar requisição de teste agora",
+    configureAuthResponse: "Configurar Auth / Resposta",
+    now: "agora",
+
+    // RequestDetail
+    authOk: "Auth OK",
+    authUnauthorized: "401 Unauthorized",
+    copyCurl: "Copiar cURL",
+    curlCopied: "cURL copiado!",
+    forwardReplay: "Encaminhar (Replay)",
+    returnedStatus: "Status retornado:",
+    forwardLabel: "Encaminhar este webhook para outra URL (ex: seu servidor local):",
+    forwardBtn: "Encaminhar",
+    forwardFailedPrefix: "Falha ao encaminhar",
+    forwardCorsHint: "Verifique se o servidor local está rodando e aceita CORS",
+    forwardCorsOrUse: ", ou use",
+    tabBody: "Body",
+    tabHeaders: "Headers",
+    tabQuery: "Query",
+    tabResponse: "Resposta Enviada",
+    formatted: "Formatado",
+    raw: "Raw",
+    truncatedNotice:
+      "Payload truncado em 512 KB para proteger a memória da sessão (tamanho original:",
+    noBody: "Nenhum body enviado nesta requisição.",
+    colField: "Campo",
+    colHeader: "Header",
+    colParam: "Parâmetro",
+    colValue: "Valor",
+    copyValueTitle: "Copiar valor",
+    noQueryParams: "Nenhum query parameter nesta requisição.",
+    statusLabel: "Status:",
+    delayLabel: "Delay:",
+    responseBodyReturned: "Body retornado",
+    responseHeadersReturned: "Headers retornados",
+
+    // ConfigModal
+    configTitle: "Configurações do Endpoint",
+    configSubtitle: "Mantidas apenas em RAM na sessão ativa — nada é gravado em disco.",
+    close: "Fechar",
+    configTabResponse: "Resposta HTTP",
+    configTabAuth: "Autenticação",
+    configTabForward: "Forward / Localhost",
+    statusCode: "Status Code",
+    contentType: "Content-Type",
+    artificialDelay: "Delay artificial (latência)",
+    customHeaders: "Headers Customizados",
+    addHeader: "Adicionar header",
+    noExtraHeaders: "Nenhum header extra configurado.",
+    headerValuePlaceholder: "valor",
+    removeHeader: "Remover header",
+    responseBody: "Response Body",
+    authNoneLabel: "Público",
+    authNoneDesc: "Sem autenticação",
+    authBearerLabel: "Bearer Token",
+    authBearerDesc: "Token estático",
+    authBasicLabel: "Basic Auth",
+    authBasicDesc: "Usuário e senha",
+    staticBearerToken: "Bearer Token Estático",
+    generateRandomToken: "Gerar token aleatório",
+    bearerHintBefore: "Requisições sem",
+    bearerHintMiddle: "receberão",
+    bearerHintAfter: "e aparecerão marcadas no painel para debug.",
+    username: "Usuário",
+    password: "Senha",
+    basicHintBefore: "Validação em tempo constante via",
+    basicHintAfter: ". Credenciais nunca são salvas em banco de dados.",
+    authNoneInfo:
+      "Qualquer cliente com a URL do endpoint pode enviar requisições sem cabeçalho de autenticação.",
+    defaultTargetUrl: "URL de destino padrão (ex: servidor local)",
+    autoForwardTitle: "Encaminhar automaticamente (Auto-Forward)",
+    autoForwardDesc:
+      "Quando ativado, toda requisição autorizada recebida nesta aba é reenviada automaticamente pelo seu navegador para a URL acima.",
+    corsTipTitle: "Dica sobre CORS em localhost:",
+    corsTipBefore:
+      "como o encaminhamento roda direto do seu navegador (sem passar por nenhum servidor externo), o serviço em",
+    corsTipMiddle: "precisa permitir CORS",
+    corsTipAfter: ". Se não tiver CORS liberado, você pode usar o botão",
+    corsTipEnd: "em qualquer requisição.",
+    done: "Pronto",
+  },
+} as const;
+
+export type Translations = (typeof translations)[Locale];
+
+const STORAGE_KEY = "zerohook_locale";
+
+export function detectInitialLocale(): Locale {
+  if (typeof window === "undefined") return "en";
+  try {
+    const saved = window.localStorage.getItem(STORAGE_KEY);
+    if (saved === "en" || saved === "pt-BR") return saved;
+  } catch {
+    // Ignore storage access errors
+  }
+  const navLang = (
+    navigator.language ||
+    (navigator.languages && navigator.languages[0]) ||
+    "en"
+  ).toLowerCase();
+  return navLang.startsWith("pt") ? "pt-BR" : "en";
+}
+
+export function persistLocale(locale: Locale): void {
+  try {
+    window.localStorage.setItem(STORAGE_KEY, locale);
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+export function getTranslations(locale: Locale): Translations {
+  return translations[locale];
+}
+
+export interface I18nContextValue {
+  locale: Locale;
+  setLocale: (locale: Locale) => void;
+  t: Translations;
+}
+
+export const I18nContext = createContext<I18nContextValue>({
+  locale: "en",
+  setLocale: () => {},
+  t: translations.en,
+});
+
+export function useI18n(): I18nContextValue {
+  return useContext(I18nContext);
+}

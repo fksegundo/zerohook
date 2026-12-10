@@ -1,5 +1,9 @@
 # ZeroHook
 
+[![CI](https://github.com/fksegundo/zerohook/actions/workflows/ci.yml/badge.svg)](https://github.com/fksegundo/zerohook/actions/workflows/ci.yml)
+[![Publish Docker Image](https://github.com/fksegundo/zerohook/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/fksegundo/zerohook/actions/workflows/docker-publish.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](../LICENSE)
+
 > [English](../README.md) | **Português (BR)**
 
 O **ZeroHook** é um inspetor de webhooks **open-source**, **em tempo real** e **100% zero-storage**.  
@@ -20,6 +24,7 @@ Projetado **sem vendor lock-in**: hospede onde preferir com **Docker** ou **Node
   - Filtros em tempo real por método HTTP (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`) e busca textual em path, headers, query params e body.
   - Botão **Copiar cURL** e **Exportar JSON** (direto da memória do navegador).
 - **Encaminhamento (Replay) & Auto-Forward para `localhost`**: reenvie qualquer webhook capturado direto do navegador para `http://localhost:<porta>` (ou qualquer URL de destino), manualmente ou automaticamente.
+- **Internacionalização (EN / PT-BR)**: detecta automaticamente o idioma do navegador (inglês por padrão) com seletor `EN / PT` no cabeçalho.
 
 ![Configurações e Autenticação do ZeroHook](./screenshots/config-auth.png)
 
@@ -44,7 +49,15 @@ Dois adaptadores prontos estão incluídos — escolha o que fizer mais sentido 
 
 ## Como usar
 
-### Opção 1: Docker (Self-Host em qualquer lugar)
+### Opção 1: Docker (Imagem pronta ou build local)
+
+Execute direto da imagem multi-arch (`linux/amd64`, `linux/arm64`) publicada no GitHub Container Registry:
+
+```bash
+docker run -p 3000:3000 ghcr.io/fksegundo/zerohook:latest
+```
+
+Ou faça o build localmente:
 
 ```bash
 docker build -t zerohook .
@@ -52,6 +65,8 @@ docker run -p 3000:3000 zerohook
 ```
 
 Acesse `http://localhost:3000`. As variáveis `PORT` e `HOST` são configuráveis.
+
+> **Mantenedores / Forks**: o GitHub Actions publica automaticamente imagens multi-arch no **GHCR** a cada push na `main` e tag `v*.*.*`. Para publicar também no **Docker Hub**, basta configurar os secrets `DOCKERHUB_USERNAME` e `DOCKERHUB_TOKEN` no repositório.
 
 ### Opção 2: Node.js (Standalone)
 

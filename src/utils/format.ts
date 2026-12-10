@@ -29,9 +29,9 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-export function formatTime(iso: string): string {
+export function formatTime(iso: string, locale = "en"): string {
   try {
-    return new Date(iso).toLocaleTimeString("pt-BR", {
+    return new Date(iso).toLocaleTimeString(locale, {
       hour: "2-digit",
       minute: "2-digit",
       second: "2-digit",
@@ -41,9 +41,13 @@ export function formatTime(iso: string): string {
   }
 }
 
-export function formatRelativeTime(iso: string, nowMs = Date.now()): string {
+export function formatRelativeTime(
+  iso: string,
+  nowMs = Date.now(),
+  nowLabel = "now"
+): string {
   const diffSec = Math.max(0, Math.floor((nowMs - new Date(iso).getTime()) / 1000));
-  if (diffSec < 5) return "agora";
+  if (diffSec < 5) return nowLabel;
   if (diffSec < 60) return `${diffSec}s`;
   const diffMin = Math.floor(diffSec / 60);
   if (diffMin < 60) return `${diffMin}m`;

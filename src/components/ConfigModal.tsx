@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import type { AuthType, EndpointConfig } from "../../shared/types";
+import { useI18n } from "../i18n";
 import { generateRandomToken } from "../utils/format";
 
 interface ConfigModalProps {
@@ -42,6 +43,7 @@ export function ConfigModal({
   autoForward,
   onChangeAutoForward,
 }: ConfigModalProps) {
+  const { t } = useI18n();
   const [tab, setTab] = useState<"response" | "auth" | "forward">("response");
   const [showSecret, setShowSecret] = useState(false);
 
@@ -95,16 +97,14 @@ export function ConfigModal({
         <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-4">
           <div>
             <h2 className="text-base font-semibold text-zinc-100">
-              Configurações do Endpoint
+              {t.configTitle}
             </h2>
-            <p className="text-xs text-zinc-400">
-              Mantidas apenas em RAM na sessão ativa — nada é gravado em disco.
-            </p>
+            <p className="text-xs text-zinc-400">{t.configSubtitle}</p>
           </div>
           <button
             onClick={onClose}
             className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-            aria-label="Fechar"
+            aria-label={t.close}
           >
             <X className="h-4 w-4" />
           </button>
@@ -121,7 +121,7 @@ export function ConfigModal({
             }`}
           >
             <Sliders className="h-3.5 w-3.5" />
-            Resposta HTTP
+            {t.configTabResponse}
           </button>
           <button
             onClick={() => setTab("auth")}
@@ -132,7 +132,7 @@ export function ConfigModal({
             }`}
           >
             <Shield className="h-3.5 w-3.5" />
-            Autenticação
+            {t.configTabAuth}
             {config.auth.type !== "none" && (
               <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] uppercase text-emerald-300">
                 {config.auth.type}
@@ -148,7 +148,7 @@ export function ConfigModal({
             }`}
           >
             <Send className="h-3.5 w-3.5" />
-            Forward / Localhost
+            {t.configTabForward}
             {autoForward && (
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
             )}
@@ -162,7 +162,7 @@ export function ConfigModal({
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
                   <label className="mb-1.5 block text-xs font-medium text-zinc-300">
-                    Status Code
+                    {t.statusCode}
                   </label>
                   <input
                     type="number"
@@ -196,7 +196,7 @@ export function ConfigModal({
 
                 <div>
                   <label className="mb-1.5 block text-xs font-medium text-zinc-300">
-                    Content-Type
+                    {t.contentType}
                   </label>
                   <input
                     type="text"
@@ -228,7 +228,7 @@ export function ConfigModal({
               <div>
                 <div className="mb-1.5 flex items-center justify-between">
                   <label className="text-xs font-medium text-zinc-300">
-                    Delay artificial (latência)
+                    {t.artificialDelay}
                   </label>
                   <span className="font-mono text-xs text-zinc-400">
                     {config.response.delayMs} ms
@@ -250,7 +250,7 @@ export function ConfigModal({
               <div>
                 <div className="mb-1.5 flex items-center justify-between">
                   <label className="text-xs font-medium text-zinc-300">
-                    Headers Customizados
+                    {t.customHeaders}
                   </label>
                   <button
                     type="button"
@@ -258,13 +258,11 @@ export function ConfigModal({
                     className="inline-flex items-center gap-1 rounded-md bg-zinc-800 px-2 py-1 text-xs text-zinc-200 hover:bg-zinc-700"
                   >
                     <Plus className="h-3 w-3" />
-                    Adicionar header
+                    {t.addHeader}
                   </button>
                 </div>
                 {config.response.headers.length === 0 ? (
-                  <p className="text-xs text-zinc-500">
-                    Nenhum header extra configurado.
-                  </p>
+                  <p className="text-xs text-zinc-500">{t.noExtraHeaders}</p>
                 ) : (
                   <div className="space-y-2">
                     {config.response.headers.map((h, idx) => (
@@ -280,7 +278,7 @@ export function ConfigModal({
                         />
                         <input
                           type="text"
-                          placeholder="valor"
+                          placeholder={t.headerValuePlaceholder}
                           value={h.value}
                           onChange={(e) =>
                             updateHeader(idx, "value", e.target.value)
@@ -291,7 +289,7 @@ export function ConfigModal({
                           type="button"
                           onClick={() => removeHeader(idx)}
                           className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-rose-400"
-                          aria-label="Remover header"
+                          aria-label={t.removeHeader}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -303,7 +301,7 @@ export function ConfigModal({
 
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-zinc-300">
-                  Response Body
+                  {t.responseBody}
                 </label>
                 <textarea
                   rows={5}
@@ -325,16 +323,20 @@ export function ConfigModal({
               <div className="grid grid-cols-3 gap-2">
                 {(
                   [
-                    { id: "none", label: "Público", desc: "Sem autenticação" },
+                    {
+                      id: "none",
+                      label: t.authNoneLabel,
+                      desc: t.authNoneDesc,
+                    },
                     {
                       id: "bearer",
-                      label: "Bearer Token",
-                      desc: "Token estático",
+                      label: t.authBearerLabel,
+                      desc: t.authBearerDesc,
                     },
                     {
                       id: "basic",
-                      label: "Basic Auth",
-                      desc: "Usuário e senha",
+                      label: t.authBasicLabel,
+                      desc: t.authBasicDesc,
                     },
                   ] as { id: AuthType; label: string; desc: string }[]
                 ).map((opt) => (
@@ -360,7 +362,7 @@ export function ConfigModal({
                 <div className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-950/60 p-4">
                   <div className="flex items-center justify-between">
                     <label className="text-xs font-medium text-zinc-300">
-                      Bearer Token Estático
+                      {t.staticBearerToken}
                     </label>
                     <button
                       type="button"
@@ -370,7 +372,7 @@ export function ConfigModal({
                       className="inline-flex items-center gap-1 rounded-md bg-zinc-800 px-2 py-1 text-[11px] text-zinc-200 hover:bg-zinc-700"
                     >
                       <RefreshCw className="h-3 w-3" />
-                      Gerar token aleatório
+                      {t.generateRandomToken}
                     </button>
                   </div>
                   <div className="flex gap-2">
@@ -394,12 +396,13 @@ export function ConfigModal({
                     </button>
                   </div>
                   <p className="text-[11px] text-zinc-500">
-                    Requisições sem{" "}
+                    {t.bearerHintBefore}{" "}
                     <code className="text-zinc-300">
                       Authorization: Bearer &lt;token&gt;
                     </code>{" "}
-                    receberão <code className="text-rose-400">401 Unauthorized</code>{" "}
-                    e aparecerão marcadas no painel para debug.
+                    {t.bearerHintMiddle}{" "}
+                    <code className="text-rose-400">401 Unauthorized</code>{" "}
+                    {t.bearerHintAfter}
                   </p>
                 </div>
               )}
@@ -409,7 +412,7 @@ export function ConfigModal({
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div>
                       <label className="mb-1 block text-xs font-medium text-zinc-300">
-                        Usuário
+                        {t.username}
                       </label>
                       <input
                         type="text"
@@ -423,7 +426,7 @@ export function ConfigModal({
                     </div>
                     <div>
                       <label className="mb-1 block text-xs font-medium text-zinc-300">
-                        Senha
+                        {t.password}
                       </label>
                       <div className="flex gap-2">
                         <input
@@ -450,19 +453,18 @@ export function ConfigModal({
                     </div>
                   </div>
                   <p className="text-[11px] text-zinc-500">
-                    Validação em tempo constante via{" "}
+                    {t.basicHintBefore}{" "}
                     <code className="text-zinc-300">
                       Authorization: Basic ...
                     </code>
-                    . Credenciais nunca são salvas em banco de dados.
+                    {t.basicHintAfter}
                   </p>
                 </div>
               )}
 
               {config.auth.type === "none" && (
                 <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/40 p-4 text-xs text-zinc-400">
-                  Qualquer cliente com a URL do endpoint pode enviar requisições
-                  sem cabeçalho de autenticação.
+                  {t.authNoneInfo}
                 </div>
               )}
             </>
@@ -472,7 +474,7 @@ export function ConfigModal({
             <div className="space-y-4">
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-zinc-300">
-                  URL de destino padrão (ex: servidor local)
+                  {t.defaultTargetUrl}
                 </label>
                 <input
                   type="url"
@@ -492,26 +494,22 @@ export function ConfigModal({
                 />
                 <div>
                   <div className="text-xs font-medium text-zinc-200">
-                    Encaminhar automaticamente (Auto-Forward)
+                    {t.autoForwardTitle}
                   </div>
                   <p className="mt-0.5 text-[11px] text-zinc-400">
-                    Quando ativado, toda requisição autorizada recebida nesta
-                    aba é reenviada automaticamente pelo seu navegador para a
-                    URL acima.
+                    {t.autoForwardDesc}
                   </p>
                 </div>
               </label>
 
               <div className="rounded-lg border border-amber-500/20 bg-amber-500/5 p-3.5 text-[11px] leading-relaxed text-amber-200/80">
                 <strong className="font-semibold text-amber-200">
-                  Dica sobre CORS em localhost:
+                  {t.corsTipTitle}
                 </strong>{" "}
-                como o encaminhamento roda direto do seu navegador (sem passar
-                por nenhum servidor externo), o serviço em{" "}
-                <code className="text-amber-100">localhost</code> precisa
-                permitir CORS (<code>Access-Control-Allow-Origin: *</code>). Se
-                não tiver CORS liberado, você pode usar o botão{" "}
-                <strong>Copiar cURL</strong> em qualquer requisição.
+                {t.corsTipBefore}{" "}
+                <code className="text-amber-100">localhost</code>{" "}
+                {t.corsTipMiddle} (<code>Access-Control-Allow-Origin: *</code>)
+                {t.corsTipAfter} <strong>{t.copyCurl}</strong> {t.corsTipEnd}
               </div>
             </div>
           )}
@@ -524,7 +522,7 @@ export function ConfigModal({
             onClick={onClose}
             className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
           >
-            Pronto
+            {t.done}
           </button>
         </div>
       </div>

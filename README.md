@@ -1,5 +1,9 @@
 # ZeroHook
 
+[![CI](https://github.com/fksegundo/zerohook/actions/workflows/ci.yml/badge.svg)](https://github.com/fksegundo/zerohook/actions/workflows/ci.yml)
+[![Publish Docker Image](https://github.com/fksegundo/zerohook/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/fksegundo/zerohook/actions/workflows/docker-publish.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](./LICENSE)
+
 > **English** | [Português (BR)](./docs/README.pt-BR.md)
 
 **ZeroHook** is an open-source, **zero-storage**, real-time webhook inspector.  
@@ -20,6 +24,7 @@ Built to be **vendor-agnostic**: self-host it anywhere with **Docker** or **Node
   - Real-time filtering by HTTP method (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`) and full-text search across path, headers, query params, and body.
   - One-click **Copy as cURL** and **Export JSON** (from browser memory).
 - **Localhost Replay & Auto-Forward**: Forward any captured webhook directly from your browser to `http://localhost:<port>` (or any target URL), manually or automatically.
+- **Built-in i18n (EN / PT-BR)**: Automatically detects your browser language (defaults to English) with a one-click language switcher in the header.
 
 ![ZeroHook Endpoint Configuration & Authentication](./docs/screenshots/config-auth.png)
 
@@ -44,7 +49,15 @@ Two runtime adapters are included out of the box — pick whichever fits your in
 
 ## Quick Start
 
-### Option 1: Docker (Self-Host Anywhere)
+### Option 1: Docker (Pre-built Image or Local Build)
+
+Pull the multi-arch (`linux/amd64`, `linux/arm64`) image directly from GitHub Container Registry:
+
+```bash
+docker run -p 3000:3000 ghcr.io/fksegundo/zerohook:latest
+```
+
+Or build locally:
 
 ```bash
 docker build -t zerohook .
@@ -52,6 +65,8 @@ docker run -p 3000:3000 zerohook
 ```
 
 Open `http://localhost:3000`. You can customize `PORT` and `HOST` via environment variables.
+
+> **Maintainers / Forks**: GitHub Actions automatically publishes multi-arch images to **GHCR** on every push to `main` and `v*.*.*` tag. To also publish to **Docker Hub**, add `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` in your repository Secrets.
 
 ### Option 2: Node.js (Standalone)
 

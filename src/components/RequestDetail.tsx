@@ -11,6 +11,7 @@ import {
   Terminal,
 } from "lucide-react";
 import type { WebhookEvent } from "../../shared/types";
+import { useI18n } from "../i18n";
 import {
   buildCurlCommand,
   formatBytes,
@@ -30,6 +31,7 @@ export function RequestDetail({
   event,
   defaultForwardUrl,
 }: RequestDetailProps) {
+  const { t, locale } = useI18n();
   const [activeTab, setActiveTab] = useState<
     "body" | "headers" | "query" | "response"
   >("body");
@@ -90,13 +92,13 @@ export function RequestDetail({
             {event.authStatus === "authorized" && (
               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
                 <ShieldCheck className="h-3 w-3" />
-                Auth OK
+                {t.authOk}
               </span>
             )}
             {event.authStatus === "unauthorized" && (
               <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-2 py-0.5 text-[11px] font-medium text-rose-300">
                 <ShieldAlert className="h-3 w-3" />
-                401 Unauthorized
+                {t.authUnauthorized}
               </span>
             )}
           </div>
@@ -112,7 +114,7 @@ export function RequestDetail({
               ) : (
                 <Terminal className="h-3.5 w-3.5 text-zinc-400" />
               )}
-              {copiedKey === "curl" ? "cURL copiado!" : "Copiar cURL"}
+              {copiedKey === "curl" ? t.curlCopied : t.copyCurl}
             </button>
 
             <button
@@ -125,14 +127,14 @@ export function RequestDetail({
               }`}
             >
               <Send className="h-3.5 w-3.5" />
-              Encaminhar (Replay)
+              {t.forwardReplay}
             </button>
           </div>
         </div>
 
         {/* Metadata row */}
         <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-400">
-          <span className="font-mono">{formatTime(event.timestamp)}</span>
+          <span className="font-mono">{formatTime(event.timestamp, locale)}</span>
           <span className="inline-flex items-center gap-1 font-mono">
             <Globe className="h-3 w-3 text-zinc-500" />
             {event.clientIp}
@@ -140,7 +142,7 @@ export function RequestDetail({
           </span>
           <span className="font-mono">{formatBytes(event.bodySize)}</span>
           <span className="font-mono text-zinc-500">
-            Status retornado:{" "}
+            {t.returnedStatus}{" "}
             <strong
               className={
                 event.responseSent.statusCode >= 400
@@ -162,7 +164,7 @@ export function RequestDetail({
         {showReplay && (
           <div className="mt-3 rounded-lg border border-zinc-800 bg-zinc-950/80 p-3">
             <label className="mb-1.5 block text-[11px] text-zinc-400">
-              Encaminhar este webhook para outra URL (ex: seu servidor local):
+              {t.forwardLabel}
             </label>
             <div className="flex flex-wrap gap-2">
               <input
@@ -183,7 +185,7 @@ export function RequestDetail({
                 ) : (
                   <Send className="h-3.5 w-3.5" />
                 )}
-                Encaminhar
+                {t.forwardBtn}
               </button>
             </div>
 
@@ -210,14 +212,14 @@ export function RequestDetail({
                 ) : (
                   <div>
                     <div className="font-semibold">
-                      Falha ao reenviar ({replayResult.durationMs} ms):{" "}
+                      {t.forwardFailedPrefix} ({replayResult.durationMs} ms):{" "}
                       {replayResult.error}
                     </div>
                     {replayResult.isCorsError && (
                       <p className="mt-1 text-[11px] text-rose-200/80">
-                        Verifique se o servidor local está rodando e aceita CORS
-                        (<code>Access-Control-Allow-Origin: *</code>), ou use{" "}
-                        <strong>Copiar cURL</strong>.
+                        {t.forwardCorsHint} (
+                        <code>Access-Control-Allow-Origin: *</code>)
+                        {t.forwardCorsOrUse} <strong>{t.copyCurl}</strong>.
                       </p>
                     )}
                   </div>
@@ -233,25 +235,25 @@ export function RequestDetail({
         <div className="flex gap-1">
           {(
             [
-              { id: "body", label: "Body", count: null },
-              { id: "headers", label: "Headers", count: headerEntries.length },
-              { id: "query", label: "Query", count: queryEntries.length },
-              { id: "response", label: "Resposta Enviada", count: null },
+              { id: "body", label: t.tabBody, count: null },
+              { id: "headers", label: t.tabHeaders, count: headerEntries.length },
+              { id: "query", label: t.tabQuery, count: queryEntries.length },
+              { id: "response", label: t.tabResponse, count: null },
             ] as const
-          ).map((t) => (
+          ).map((tabItem) => (
             <button
-              key={t.id}
-              onClick={() => setActiveTab(t.id)}
+              key={tabItem.id}
+              onClick={() => setActiveTab(tabItem.id)}
               className={`flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-medium transition ${
-                activeTab === t.id
+                activeTab === tabItem.id
                   ? "border-emerald-400 text-emerald-300"
                   : "border-transparent text-zinc-400 hover:text-zinc-200"
               }`}
             >
-              {t.label}
-              {t.count !== null && (
+              {tabItem.label}
+              {tabItem.count !== null && (
                 <span className="rounded-full bg-zinc-800 px-1.5 py-0.2 font-mono text-[10px] text-zinc-400">
-                  {t.count}
+                  {tabItem.count}
                 </span>
               )}
             </button>
@@ -270,7 +272,7 @@ export function RequestDetail({
                     : "text-zinc-400 hover:text-zinc-200"
                 }`}
               >
-                Formatado
+                {t.formatted}
               </button>
               <button
                 type="button"
@@ -281,7 +283,7 @@ export function RequestDetail({
                     : "text-zinc-400 hover:text-zinc-200"
                 }`}
               >
-                Raw
+                {t.raw}
               </button>
             </div>
             <button
@@ -294,7 +296,7 @@ export function RequestDetail({
               ) : (
                 <Copy className="h-3 w-3" />
               )}
-              {copiedKey === "body" ? "Copiado" : "Copiar"}
+              {copiedKey === "body" ? t.copied : t.copy}
             </button>
           </div>
         )}
@@ -306,8 +308,7 @@ export function RequestDetail({
           <div className="space-y-3">
             {event.isTruncated && (
               <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-                Payload truncado em 512 KB para proteger a memória da sessão (tamanho
-                original: {formatBytes(event.bodySize)}).
+                {t.truncatedNotice} {formatBytes(event.bodySize)}).
               </div>
             )}
             <SyntaxHighlight
@@ -323,8 +324,8 @@ export function RequestDetail({
             <table className="w-full text-left text-xs">
               <thead className="border-b border-zinc-800 bg-zinc-900/70 text-zinc-400">
                 <tr>
-                  <th className="w-1/3 px-3 py-2 font-medium">Header</th>
-                  <th className="px-3 py-2 font-medium">Valor</th>
+                  <th className="w-1/3 px-3 py-2 font-medium">{t.colHeader}</th>
+                  <th className="px-3 py-2 font-medium">{t.colValue}</th>
                   <th className="w-10 px-2 py-2" />
                 </tr>
               </thead>
@@ -340,7 +341,7 @@ export function RequestDetail({
                         type="button"
                         onClick={() => copyText(v, `hdr-${k}`)}
                         className="rounded p-1 text-zinc-500 opacity-0 transition hover:bg-zinc-800 hover:text-zinc-200 group-hover:opacity-100"
-                        title="Copiar valor"
+                        title={t.copyValueTitle}
                       >
                         {copiedKey === `hdr-${k}` ? (
                           <Check className="h-3.5 w-3.5 text-emerald-400" />
@@ -359,15 +360,15 @@ export function RequestDetail({
         {activeTab === "query" &&
           (queryEntries.length === 0 ? (
             <div className="rounded-lg border border-zinc-800/80 bg-zinc-900/40 p-6 text-center text-sm text-zinc-500">
-              Nenhum query parameter nesta requisição.
+              {t.noQueryParams}
             </div>
           ) : (
             <div className="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950/60">
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-zinc-800 bg-zinc-900/70 text-zinc-400">
                   <tr>
-                    <th className="w-1/3 px-3 py-2 font-medium">Parâmetro</th>
-                    <th className="px-3 py-2 font-medium">Valor</th>
+                    <th className="w-1/3 px-3 py-2 font-medium">{t.colParam}</th>
+                    <th className="px-3 py-2 font-medium">{t.colValue}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-800/70 font-mono">
@@ -389,7 +390,7 @@ export function RequestDetail({
             <div className="flex flex-wrap items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-900/50 px-4 py-3 text-xs">
               <span className="flex items-center gap-1.5 font-mono">
                 <Code2 className="h-3.5 w-3.5 text-zinc-400" />
-                Status:{" "}
+                {t.statusLabel}{" "}
                 <strong
                   className={
                     event.responseSent.statusCode >= 400
@@ -405,14 +406,14 @@ export function RequestDetail({
               </span>
               {event.responseSent.delayMs > 0 && (
                 <span className="font-mono text-amber-300">
-                  Delay: {event.responseSent.delayMs} ms
+                  {t.delayLabel} {event.responseSent.delayMs} ms
                 </span>
               )}
             </div>
 
             <div>
               <h4 className="mb-2 text-xs font-medium text-zinc-400">
-                Body retornado
+                {t.responseBodyReturned}
               </h4>
               <SyntaxHighlight
                 content={event.responseSent.body}
@@ -423,7 +424,7 @@ export function RequestDetail({
 
             <div>
               <h4 className="mb-2 text-xs font-medium text-zinc-400">
-                Headers retornados
+                {t.responseHeadersReturned}
               </h4>
               <div className="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950/60">
                 <table className="w-full text-left text-xs font-mono">
