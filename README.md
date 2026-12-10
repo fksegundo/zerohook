@@ -1,54 +1,94 @@
 # ZeroHook
 
-Inspetor de webhooks **open-source**, **em tempo real** e **100% zero-storage**, construído com **Cloudflare Workers + Durable Objects + React + Tailwind CSS**.
+> **English** | [Português (BR)](./docs/README.pt-BR.md)
 
-Diferente de serviços tradicionais, o ZeroHook **nunca armazena dados de webhooks** em banco de dados, KV, R2, disco ou logs. O Durable Object atua apenas como um relay efêmero em memória via WebSocket: assim que todas as abas fecham, tudo desaparece da RAM.
+**ZeroHook** is an open-source, **zero-storage**, real-time webhook inspector.  
+Inspect incoming HTTP requests live in your browser with **opt-in native notifications**, **custom HTTP responses**, **Basic / Bearer authentication**, and **one-click localhost replay** — without ever storing webhook payloads on disk or in a database.
 
-## Funcionalidades
+Built to be **vendor-agnostic**: self-host it anywhere with **Docker** or **Node.js**, or deploy it to an **edge/serverless runtime** using the included adapter.
 
-- **100% Pass-Through (Zero Storage)**: nenhum payload, header ou credencial é persistido no servidor. O histórico vive apenas na memória da aba aberta no navegador.
-- **Notificações no navegador (Opt-in)**: ative notificações nativas (`Notification API`) com um clique — clicar na notificação foca a aba e abre o webhook correspondente.
-- **Som discreto opcional**: alerta suave gerado via Web Audio API (sem arquivos externos).
-- **Resposta HTTP customizável**: configure status code, `Content-Type`, headers customizados, body e delay artificial (0–5000 ms).
-- **Autenticação configurável**: proteja o endpoint com **Bearer Token estático** ou **Basic Auth** (comparação em tempo constante). Requisições rejeitadas retornam `401 Unauthorized` e aparecem marcadas no painel para debug.
-- **Inspeção rica**: syntax highlight para JSON, XML/HTML e formulários (`application/x-www-form-urlencoded`), visualização de headers, query params e resposta enviada.
-- **Filtros em tempo real**: filtre por método HTTP (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`) e busca textual no path, headers, query e body.
-- **Copiar como cURL & Replay para `localhost`**: reenvie qualquer requisição direto do navegador para sua máquina local (ou ative o **Auto-Forward**).
+![ZeroHook Webhook Inspector](./docs/screenshots/inspector.png)
 
-## Arquitetura
+## Why ZeroHook?
 
+- **100% Pass-Through (Zero Storage)**: No database, no disk persistence, no payload logging. Requests are relayed strictly through RAM over WebSockets directly to open browser tabs. When all tabs close, the session vanishes completely.
+- **Opt-In Browser Notifications & Sound**: Enable native desktop notifications (`Notification API`) with one click — clicking a notification focuses the tab and opens that request. Optional subtle alert chime via Web Audio API (no external audio files).
+- **Configurable Authentication**: Protect any endpoint with **Static Bearer Token** or **Basic Auth** (constant-time comparison). Rejected requests return `401 Unauthorized` and still appear flagged in the UI for debugging.
+- **Customizable HTTP Responses**: Configure status code, `Content-Type`, custom headers, response body, and artificial latency (`0–5000 ms`).
+- **Rich Inspection & DX**:
+  - Syntax highlighting for JSON, XML/HTML, and `application/x-www-form-urlencoded` forms.
+  - Real-time filtering by HTTP method (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`) and full-text search across path, headers, query params, and body.
+  - One-click **Copy as cURL** and **Export JSON** (from browser memory).
+- **Localhost Replay & Auto-Forward**: Forward any captured webhook directly from your browser to `http://localhost:<port>` (or any target URL), manually or automatically.
+
+![ZeroHook Endpoint Configuration & Authentication](./docs/screenshots/config-auth.png)
+
+## Architecture (Zero Vendor Lock-In)
+
+ZeroHook separates the frontend SPA from a tiny, stateless-on-disk WebSocket relay protocol (`/h/:id/*` for HTTP ingestion, `/ws/:id` for live browser listeners):
+
+```text
+External Client ──(HTTP /h/:id/*)──▶ ZeroHook Relay (RAM only)
+                                            │
+                                    WebSocket (/ws/:id)
+                                            ▼
+                                    Browser Tab (React)
 ```
-Cliente externo ──(HTTP /h/:id/*)──▶ Cloudflare Worker ──▶ Durable Object (RAM)
-                                                                  │
-                                                         WebSocket (/ws/:id)
-                                                                  ▼
-                                                          Navegador (React)
+
+Two runtime adapters are included out of the box — pick whichever fits your infrastructure:
+
+| Runtime | Entrypoint | Best for |
+| --- | --- | --- |
+| **Node.js / Docker** | `server/index.mjs` + `Dockerfile` | VPS, Kubernetes, Fly.io, Railway, Render, local network, zero lock-in |
+| **Serverless / Edge** | `worker/index.ts` + `wrangler.jsonc` | Optional zero-ops edge deployment (e.g. Cloudflare Workers + Durable Objects) |
+
+## Quick Start
+
+### Option 1: Docker (Self-Host Anywhere)
+
+```bash
+docker build -t zerohook .
+docker run -p 3000:3000 zerohook
 ```
 
-- `worker/index.ts` — Roteamento `/h/:id/*` (webhooks) e `/ws/:id` (WebSocket).
-- `worker/WebhookHub.ts` — Durable Object zero-storage que faz relay em tempo real, valida auth e aplica respostas customizadas mantidas apenas em RAM.
-- `src/` — SPA em React + TypeScript + Tailwind CSS v4 servida via Cloudflare Workers Static Assets.
+Open `http://localhost:3000`. You can customize `PORT` and `HOST` via environment variables.
 
-## Rodando localmente
+### Option 2: Node.js (Standalone)
 
-Pré-requisitos: Node.js 20+.
+Requires Node.js 18+.
+
+```bash
+npm install
+npm run build
+npm start
+```
+
+Open `http://localhost:3000`.
+
+### Option 3: Local Development (Hot Reload)
 
 ```bash
 npm install
 npm run dev
 ```
 
-O Vite + `@cloudflare/vite-plugin` sobe o frontend com HMR e o Worker + Durable Objects localmente em uma única porta (geralmente `http://localhost:5173`).
+### Option 4: Serverless / Edge Deployment (Optional)
 
-## Deploy na Cloudflare Workers
-
-Compatível com o **plano gratuito** da Cloudflare (usa Durable Objects com `new_sqlite_classes`, sem gravar nada em disco).
+An optional Cloudflare Workers + Durable Objects adapter is included in `worker/` (compatible with the free tier, with zero disk storage used):
 
 ```bash
 npx wrangler login
-npm run deploy
+npm run deploy:cloudflare
 ```
 
-## Licença
+## Security & Privacy Design
+
+- **Zero persistence**: Payloads, headers, and auth credentials never touch a database, object store, or log file.
+- **Streaming body cap**: Incoming request bodies are read via streaming with a hard `512 KB` memory cap to prevent OOM abuse.
+- **Connection limits**: Capped at `50` concurrent WebSocket listeners per endpoint ID.
+- **Constant-time auth**: Bearer tokens and Basic Auth credentials are verified using timing-safe comparisons.
+- **XSS-safe UI**: All JSON, XML, headers, and query values are rendered as escaped React nodes (no `dangerouslySetInnerHTML`).
+
+## License
 
 [MIT](./LICENSE)

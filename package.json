@@ -4,18 +4,21 @@
   "private": true,
   "license": "MIT",
   "type": "module",
-  "description": "Open-source, zero-storage real-time webhook inspector built on Cloudflare Workers & Durable Objects.",
+  "description": "Open-source, zero-storage real-time webhook inspector. Self-host with Node.js/Docker or deploy serverless.",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "start": "node server/index.mjs",
     "preview": "vite preview",
+    "deploy:cloudflare": "npm run build && wrangler deploy",
     "deploy": "npm run build && wrangler deploy",
     "typecheck": "tsc -b"
   },
   "dependencies": {
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "ws": "^8.23.2"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^1.3.0",
@@ -24,6 +27,7 @@
     "@types/node": "^22.15.21",
     "@types/react": "^19.1.5",
     "@types/react-dom": "^19.1.5",
+    "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^4.5.0",
     "tailwindcss": "^4.1.7",
     "typescript": "^5.8.3",
