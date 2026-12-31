@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Bot,
   Check,
@@ -66,6 +66,15 @@ export function ConfigModal({
   const [copiedOwner, setCopiedOwner] = useState(false);
   const [copiedAiKey, setCopiedAiKey] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const origin =
@@ -126,24 +135,27 @@ export function ConfigModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 backdrop-blur-xs sm:items-center sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900 shadow-2xl"
+        role="dialog"
+        aria-modal="true"
+        className="flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border-t border-zinc-800 bg-zinc-900 shadow-2xl sm:max-h-[90dvh] sm:rounded-xl sm:border"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-4">
-          <div>
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-zinc-800 px-4 py-3.5 sm:px-5 sm:py-4">
+          <div className="min-w-0">
             <h2 className="text-base font-semibold text-zinc-100">
               {t.configTitle}
             </h2>
             <p className="text-xs text-zinc-400">{t.configSubtitle}</p>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            className="shrink-0 rounded-lg p-2 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 sm:p-1.5"
             aria-label={t.close}
           >
             <X className="h-4 w-4" />
@@ -151,10 +163,11 @@ export function ConfigModal({
         </div>
 
         {/* Tabs */}
-        <div className="flex border-b border-zinc-800 bg-zinc-950/40 px-5">
+        <div className="flex shrink-0 overflow-x-auto no-scrollbar border-b border-zinc-800 bg-zinc-950/40 px-3 sm:px-5">
           <button
+            type="button"
             onClick={() => setTab("response")}
-            className={`flex items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-medium transition ${
+            className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-medium transition sm:gap-2 ${
               tab === "response"
                 ? "border-emerald-400 text-emerald-300"
                 : "border-transparent text-zinc-400 hover:text-zinc-200"
@@ -164,8 +177,9 @@ export function ConfigModal({
             {t.configTabResponse}
           </button>
           <button
+            type="button"
             onClick={() => setTab("auth")}
-            className={`flex items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-medium transition ${
+            className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-medium transition sm:gap-2 ${
               tab === "auth"
                 ? "border-emerald-400 text-emerald-300"
                 : "border-transparent text-zinc-400 hover:text-zinc-200"
@@ -180,8 +194,9 @@ export function ConfigModal({
             )}
           </button>
           <button
+            type="button"
             onClick={() => setTab("forward")}
-            className={`flex items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-medium transition ${
+            className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-medium transition sm:gap-2 ${
               tab === "forward"
                 ? "border-emerald-400 text-emerald-300"
                 : "border-transparent text-zinc-400 hover:text-zinc-200"
@@ -194,8 +209,9 @@ export function ConfigModal({
             )}
           </button>
           <button
+            type="button"
             onClick={() => setTab("ai")}
-            className={`flex items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-medium transition ${
+            className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-medium transition sm:gap-2 ${
               tab === "ai"
                 ? "border-emerald-400 text-emerald-300"
                 : "border-transparent text-zinc-400 hover:text-zinc-200"
@@ -207,7 +223,7 @@ export function ConfigModal({
         </div>
 
         {/* Body */}
-        <div className="max-h-[70vh] overflow-y-auto p-5 space-y-5">
+        <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-5 sm:p-5">
           {!isOwner && (tab === "response" || tab === "auth") && (
             <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3.5 py-2.5 text-xs text-sky-200">
               {t.observerNotice}
@@ -323,7 +339,10 @@ export function ConfigModal({
                 ) : (
                   <div className="space-y-2">
                     {config.response.headers.map((h, idx) => (
-                      <div key={idx} className="flex gap-2">
+                      <div
+                        key={idx}
+                        className="flex flex-col gap-2 rounded-lg border border-zinc-800/80 bg-zinc-950/40 p-2 sm:flex-row sm:border-0 sm:bg-transparent sm:p-0"
+                      >
                         <input
                           type="text"
                           placeholder="X-Custom-Header"
@@ -331,25 +350,27 @@ export function ConfigModal({
                           onChange={(e) =>
                             updateHeader(idx, "key", e.target.value)
                           }
-                          className="w-2/5 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
+                          className="min-w-0 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none sm:w-2/5"
                         />
-                        <input
-                          type="text"
-                          placeholder={t.headerValuePlaceholder}
-                          value={h.value}
-                          onChange={(e) =>
-                            updateHeader(idx, "value", e.target.value)
-                          }
-                          className="flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => removeHeader(idx)}
-                          className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-rose-400"
-                          aria-label={t.removeHeader}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        <div className="flex min-w-0 flex-1 gap-2">
+                          <input
+                            type="text"
+                            placeholder={t.headerValuePlaceholder}
+                            value={h.value}
+                            onChange={(e) =>
+                              updateHeader(idx, "value", e.target.value)
+                            }
+                            className="min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => removeHeader(idx)}
+                            className="shrink-0 rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-rose-400"
+                            aria-label={t.removeHeader}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -396,12 +417,12 @@ export function ConfigModal({
                           type={showOwnerToken ? "text" : "password"}
                           readOnly
                           value={ownerSecret}
-                          className="flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 font-mono text-xs text-zinc-100 focus:outline-none"
+                          className="min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 font-mono text-xs text-zinc-100 focus:outline-none"
                         />
                         <button
                           type="button"
                           onClick={() => setShowOwnerToken((s) => !s)}
-                          className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 text-zinc-400 hover:text-zinc-200"
+                          className="shrink-0 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 text-zinc-400 hover:text-zinc-200"
                         >
                           {showOwnerToken ? (
                             <EyeOff className="h-4 w-4" />
@@ -420,7 +441,7 @@ export function ConfigModal({
                               // Ignore
                             }
                           }}
-                          className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 text-xs text-zinc-200 hover:bg-zinc-800"
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 text-xs text-zinc-200 hover:bg-zinc-800"
                         >
                           {copiedOwner ? (
                             <Check className="h-3.5 w-3.5 text-emerald-400" />
@@ -460,7 +481,7 @@ export function ConfigModal({
                 </div>
               )}
 
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 {(
                   [
                     {
@@ -499,8 +520,8 @@ export function ConfigModal({
               </div>
 
               {config.auth.type === "bearer" && (
-                <div className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-950/60 p-4">
-                  <div className="flex items-center justify-between">
+                <div className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-950/60 p-3.5 sm:p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <label className="text-xs font-medium text-zinc-300">
                       {t.staticBearerToken}
                     </label>
@@ -521,12 +542,12 @@ export function ConfigModal({
                       value={config.auth.token}
                       onChange={(e) => updateAuth({ token: e.target.value })}
                       placeholder="zh_..."
-                      className="flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
+                      className="min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
                     />
                     <button
                       type="button"
                       onClick={() => setShowSecret((s) => !s)}
-                      className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 text-zinc-400 hover:text-zinc-200"
+                      className="shrink-0 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 text-zinc-400 hover:text-zinc-200"
                     >
                       {showSecret ? (
                         <EyeOff className="h-4 w-4" />
@@ -581,12 +602,12 @@ export function ConfigModal({
                             updateAuth({ password: e.target.value })
                           }
                           placeholder="••••••••"
-                          className="flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
+                          className="min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
                         />
                         <button
                           type="button"
                           onClick={() => setShowSecret((s) => !s)}
-                          className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 text-zinc-400 hover:text-zinc-200"
+                          className="shrink-0 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 text-zinc-400 hover:text-zinc-200"
                         >
                           {showSecret ? (
                             <EyeOff className="h-4 w-4" />
@@ -686,14 +707,14 @@ export function ConfigModal({
 
               {/* 1. Wait for webhook */}
               <div className="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950/70">
-                <div className="flex items-center justify-between border-b border-zinc-800 px-3 py-2">
-                  <span className="text-xs font-medium text-zinc-300">
+                <div className="flex items-center justify-between gap-2 border-b border-zinc-800 px-3 py-2">
+                  <span className="min-w-0 text-xs font-medium text-zinc-300">
                     {t.aiWaitTitle}
                   </span>
                   <button
                     type="button"
                     onClick={() => copyAiText(streamCurl, "stream")}
-                    className="inline-flex items-center gap-1 rounded bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-200 hover:bg-zinc-700"
+                    className="inline-flex shrink-0 items-center gap-1 rounded bg-zinc-800 px-2 py-1 text-[11px] text-zinc-200 hover:bg-zinc-700 sm:py-0.5"
                   >
                     {copiedAiKey === "stream" ? (
                       <Check className="h-3 w-3 text-emerald-400" />
@@ -713,14 +734,14 @@ export function ConfigModal({
 
               {/* 2. Update response config via API */}
               <div className="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950/70">
-                <div className="flex items-center justify-between border-b border-zinc-800 px-3 py-2">
-                  <span className="text-xs font-medium text-zinc-300">
+                <div className="flex items-center justify-between gap-2 border-b border-zinc-800 px-3 py-2">
+                  <span className="min-w-0 text-xs font-medium text-zinc-300">
                     {t.aiConfigTitle}
                   </span>
                   <button
                     type="button"
                     onClick={() => copyAiText(configCurl, "config")}
-                    className="inline-flex items-center gap-1 rounded bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-200 hover:bg-zinc-700"
+                    className="inline-flex shrink-0 items-center gap-1 rounded bg-zinc-800 px-2 py-1 text-[11px] text-zinc-200 hover:bg-zinc-700 sm:py-0.5"
                   >
                     {copiedAiKey === "config" ? (
                       <Check className="h-3 w-3 text-emerald-400" />
@@ -737,14 +758,14 @@ export function ConfigModal({
 
               {/* 3. Copyable AI Agent prompt */}
               <div className="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950/70">
-                <div className="flex items-center justify-between border-b border-zinc-800 px-3 py-2">
-                  <span className="text-xs font-medium text-zinc-300">
+                <div className="flex items-center justify-between gap-2 border-b border-zinc-800 px-3 py-2">
+                  <span className="min-w-0 text-xs font-medium text-zinc-300">
                     {t.aiPromptTitle}
                   </span>
                   <button
                     type="button"
                     onClick={() => copyAiText(aiAgentPrompt, "prompt")}
-                    className="inline-flex items-center gap-1 rounded bg-emerald-500 px-2 py-0.5 text-[11px] font-semibold text-zinc-950 hover:bg-emerald-400"
+                    className="inline-flex shrink-0 items-center gap-1 rounded bg-emerald-500 px-2 py-1 text-[11px] font-semibold text-zinc-950 hover:bg-emerald-400 sm:py-0.5"
                   >
                     {copiedAiKey === "prompt" ? (
                       <Check className="h-3 w-3" />
@@ -754,7 +775,7 @@ export function ConfigModal({
                     {copiedAiKey === "prompt" ? t.copied : t.aiCopyPrompt}
                   </button>
                 </div>
-                <pre className="overflow-x-auto p-3 font-mono text-[11px] leading-relaxed text-zinc-300 whitespace-pre-wrap">
+                <pre className="overflow-x-auto p-3 font-mono text-[11px] leading-relaxed text-zinc-300 whitespace-pre-wrap break-words">
                   {aiAgentPrompt}
                 </pre>
               </div>
@@ -763,11 +784,11 @@ export function ConfigModal({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end border-t border-zinc-800 bg-zinc-950/40 px-5 py-3">
+        <div className="flex shrink-0 items-center justify-end border-t border-zinc-800 bg-zinc-950/40 px-4 py-3 sm:px-5">
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
+            className="w-full rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 sm:w-auto sm:py-1.5"
           >
             {t.done}
           </button>

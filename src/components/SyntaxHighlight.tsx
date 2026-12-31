@@ -187,17 +187,28 @@ export function SyntaxHighlight({
   if (parsed.kind === "form") {
     return (
       <div className="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950/60">
-        <table className="w-full text-left text-xs">
+        <div className="divide-y divide-zinc-800/70 font-mono text-xs sm:hidden">
+          {parsed.entries.map(([k, v], i) => (
+            <div key={`${k}-${i}`} className="space-y-1 px-3 py-2.5">
+              <div className="break-all font-medium text-sky-300">{k}</div>
+              <div className="break-all whitespace-pre-wrap text-emerald-300">
+                {v}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <table className="hidden w-full text-left text-xs sm:table">
           <thead className="border-b border-zinc-800 bg-zinc-900/70 text-zinc-400">
             <tr>
-              <th className="px-3 py-2 font-medium w-1/3">{t.colField}</th>
+              <th className="w-1/3 px-3 py-2 font-medium">{t.colField}</th>
               <th className="px-3 py-2 font-medium">{t.colValue}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-zinc-800/70 font-mono">
             {parsed.entries.map(([k, v], i) => (
               <tr key={`${k}-${i}`} className="hover:bg-zinc-900/40">
-                <td className="px-3 py-2 text-sky-300 align-top break-all">{k}</td>
+                <td className="px-3 py-2 align-top text-sky-300 break-all">{k}</td>
                 <td className="px-3 py-2 text-emerald-300 break-all whitespace-pre-wrap">
                   {v}
                 </td>
@@ -210,7 +221,7 @@ export function SyntaxHighlight({
   }
 
   return (
-    <pre className="overflow-x-auto rounded-lg border border-zinc-800 bg-zinc-950/80 p-4 font-mono text-xs leading-relaxed text-zinc-200 whitespace-pre-wrap break-words">
+    <pre className="overflow-x-auto rounded-lg border border-zinc-800 bg-zinc-950/80 p-3 font-mono text-[11px] leading-relaxed text-zinc-200 whitespace-pre-wrap break-words sm:p-4 sm:text-xs">
       {parsed.kind === "json"
         ? renderJsonTokens(parsed.text)
         : parsed.kind === "xml"
