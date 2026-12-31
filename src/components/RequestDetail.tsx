@@ -70,34 +70,37 @@ export function RequestDetail({
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Top summary bar */}
-      <div className="border-b border-zinc-800/80 bg-zinc-900/40 px-5 py-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-2.5">
+      <div className="border-b border-zinc-800/80 bg-zinc-900/40 px-3.5 py-3 sm:px-5 sm:py-4">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 sm:flex-nowrap sm:gap-2.5">
             <span
-              className={`rounded-md border px-2 py-0.5 font-mono text-xs font-bold ${methodBadgeClasses(
+              className={`shrink-0 rounded-md border px-2 py-0.5 font-mono text-xs font-bold ${methodBadgeClasses(
                 event.method
               )}`}
             >
               {event.method}
             </span>
-            <span className="truncate font-mono text-sm text-zinc-100">
+            <span
+              title={event.path}
+              className="min-w-0 truncate font-mono text-xs text-zinc-100 sm:text-sm"
+            >
               {event.path}
             </span>
             {event.authStatus === "authorized" && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
                 <ShieldCheck className="h-3 w-3" />
                 {t.authOk}
               </span>
             )}
             {event.authStatus === "unauthorized" && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-2 py-0.5 text-[11px] font-medium text-rose-300">
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-rose-500/15 px-2 py-0.5 text-[11px] font-medium text-rose-300">
                 <ShieldAlert className="h-3 w-3" />
                 {t.authUnauthorized}
               </span>
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => copyText(buildCurlCommand(event), "curl")}
@@ -144,7 +147,7 @@ export function RequestDetail({
         </div>
 
         {/* Metadata row */}
-        <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-400">
+        <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-zinc-400 sm:gap-x-4 sm:text-xs">
           <span className="font-mono">{formatTime(event.timestamp, locale)}</span>
           <span className="inline-flex items-center gap-1 font-mono">
             <Globe className="h-3 w-3 text-zinc-500" />
@@ -165,7 +168,7 @@ export function RequestDetail({
             </strong>
           </span>
           {event.contentType && (
-            <span className="truncate font-mono text-zinc-500">
+            <span className="max-w-full truncate font-mono text-zinc-500">
               {event.contentType}
             </span>
           )}
@@ -177,19 +180,19 @@ export function RequestDetail({
             <label className="mb-1.5 block text-[11px] text-zinc-400">
               {t.forwardLabel}
             </label>
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-col gap-2 sm:flex-row">
               <input
                 type="url"
                 value={replayUrl}
                 onChange={(e) => setCustomReplayUrl(e.target.value)}
                 placeholder="http://localhost:3000/webhook"
-                className="flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 font-mono text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
+                className="min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none sm:py-1.5"
               />
               <button
                 type="button"
                 disabled={replaying || !replayUrl.trim()}
                 onClick={handleReplay}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
+                className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50 sm:py-1.5"
               >
                 {replaying ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -242,8 +245,8 @@ export function RequestDetail({
       </div>
 
       {/* Sub-navigation Tabs */}
-      <div className="flex items-center justify-between border-b border-zinc-800/80 bg-zinc-950/40 px-5">
-        <div className="flex gap-1">
+      <div className="flex flex-col border-b border-zinc-800/80 bg-zinc-950/40 lg:flex-row lg:items-center lg:justify-between lg:px-5">
+        <div className="flex gap-1 overflow-x-auto no-scrollbar px-3.5 sm:px-5 lg:px-0">
           {(
             [
               { id: "body", label: t.tabBody, count: null },
@@ -254,8 +257,9 @@ export function RequestDetail({
           ).map((tabItem) => (
             <button
               key={tabItem.id}
+              type="button"
               onClick={() => setActiveTab(tabItem.id)}
-              className={`flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-medium transition ${
+              className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-medium transition ${
                 activeTab === tabItem.id
                   ? "border-emerald-400 text-emerald-300"
                   : "border-transparent text-zinc-400 hover:text-zinc-200"
@@ -272,12 +276,12 @@ export function RequestDetail({
         </div>
 
         {activeTab === "body" && event.body && (
-          <div className="flex items-center gap-2">
+          <div className="flex items-center justify-between gap-2 border-t border-zinc-800/60 px-3.5 py-2 sm:px-5 lg:justify-end lg:border-t-0 lg:px-0 lg:py-0">
             <div className="inline-flex rounded-md border border-zinc-800 bg-zinc-900 p-0.5 text-[11px]">
               <button
                 type="button"
                 onClick={() => setBodyMode("formatted")}
-                className={`rounded px-2 py-0.5 font-medium transition ${
+                className={`rounded px-2.5 py-1 font-medium transition sm:px-2 sm:py-0.5 ${
                   bodyMode === "formatted"
                     ? "bg-zinc-800 text-zinc-100"
                     : "text-zinc-400 hover:text-zinc-200"
@@ -288,7 +292,7 @@ export function RequestDetail({
               <button
                 type="button"
                 onClick={() => setBodyMode("raw")}
-                className={`rounded px-2 py-0.5 font-medium transition ${
+                className={`rounded px-2.5 py-1 font-medium transition sm:px-2 sm:py-0.5 ${
                   bodyMode === "raw"
                     ? "bg-zinc-800 text-zinc-100"
                     : "text-zinc-400 hover:text-zinc-200"
@@ -300,7 +304,7 @@ export function RequestDetail({
             <button
               type="button"
               onClick={() => copyText(event.body, "body")}
-              className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800"
+              className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-[11px] text-zinc-300 hover:bg-zinc-800 sm:px-2 sm:py-1"
             >
               {copiedKey === "body" ? (
                 <Check className="h-3 w-3 text-emerald-400" />
@@ -314,7 +318,7 @@ export function RequestDetail({
       </div>
 
       {/* Tab Content */}
-      <div className="flex-1 overflow-y-auto p-5">
+      <div className="flex-1 overflow-y-auto p-3.5 sm:p-5">
         {activeTab === "body" && (
           <div className="space-y-3">
             {event.isTruncated && (
@@ -332,7 +336,35 @@ export function RequestDetail({
 
         {activeTab === "headers" && (
           <div className="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950/60">
-            <table className="w-full text-left text-xs">
+            {/* Mobile stacked key/value list */}
+            <div className="divide-y divide-zinc-800/70 font-mono text-xs sm:hidden">
+              {headerEntries.map(([k, v]) => (
+                <div key={k} className="space-y-1 px-3 py-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="break-all font-medium text-sky-300">
+                      {k}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => copyText(v, `hdr-${k}`)}
+                      className="shrink-0 rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+                      title={t.copyValueTitle}
+                      aria-label={t.copyValueTitle}
+                    >
+                      {copiedKey === `hdr-${k}` ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </div>
+                  <div className="break-all text-zinc-200">{v}</div>
+                </div>
+              ))}
+            </div>
+
+            {/* Tablet / Desktop table */}
+            <table className="hidden w-full text-left text-xs sm:table">
               <thead className="border-b border-zinc-800 bg-zinc-900/70 text-zinc-400">
                 <tr>
                   <th className="w-1/3 px-3 py-2 font-medium">{t.colHeader}</th>
@@ -351,8 +383,9 @@ export function RequestDetail({
                       <button
                         type="button"
                         onClick={() => copyText(v, `hdr-${k}`)}
-                        className="rounded p-1 text-zinc-500 opacity-0 transition hover:bg-zinc-800 hover:text-zinc-200 group-hover:opacity-100"
+                        className="rounded p-1 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200 focus-visible:opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100"
                         title={t.copyValueTitle}
+                        aria-label={t.copyValueTitle}
                       >
                         {copiedKey === `hdr-${k}` ? (
                           <Check className="h-3.5 w-3.5 text-emerald-400" />
@@ -375,7 +408,20 @@ export function RequestDetail({
             </div>
           ) : (
             <div className="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950/60">
-              <table className="w-full text-left text-xs">
+              {/* Mobile stacked */}
+              <div className="divide-y divide-zinc-800/70 font-mono text-xs sm:hidden">
+                {queryEntries.map(([k, v]) => (
+                  <div key={k} className="space-y-1 px-3 py-2.5">
+                    <div className="break-all font-medium text-sky-300">
+                      {k}
+                    </div>
+                    <div className="break-all text-emerald-300">{v}</div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Tablet / Desktop table */}
+              <table className="hidden w-full text-left text-xs sm:table">
                 <thead className="border-b border-zinc-800 bg-zinc-900/70 text-zinc-400">
                   <tr>
                     <th className="w-1/3 px-3 py-2 font-medium">{t.colParam}</th>
@@ -398,7 +444,7 @@ export function RequestDetail({
 
         {activeTab === "response" && (
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-900/50 px-4 py-3 text-xs">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-zinc-800 bg-zinc-900/50 px-3.5 py-2.5 text-xs sm:px-4 sm:py-3">
               <span className="flex items-center gap-1.5 font-mono">
                 <Code2 className="h-3.5 w-3.5 text-zinc-400" />
                 {t.statusLabel}{" "}
@@ -412,7 +458,7 @@ export function RequestDetail({
                   {event.responseSent.statusCode}
                 </strong>
               </span>
-              <span className="font-mono text-zinc-400">
+              <span className="break-all font-mono text-zinc-400">
                 Content-Type: {event.responseSent.contentType}
               </span>
               {event.responseSent.delayMs > 0 && (
@@ -438,12 +484,27 @@ export function RequestDetail({
                 {t.responseHeadersReturned}
               </h4>
               <div className="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950/60">
-                <table className="w-full text-left text-xs font-mono">
+                {/* Mobile stacked */}
+                <div className="divide-y divide-zinc-800/70 font-mono text-xs sm:hidden">
+                  {Object.entries(event.responseSent.headers).map(([k, v]) => (
+                    <div key={k} className="space-y-1 px-3 py-2.5">
+                      <div className="break-all font-medium text-sky-300">
+                        {k}
+                      </div>
+                      <div className="break-all text-zinc-300">{v}</div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Tablet / Desktop table */}
+                <table className="hidden w-full text-left text-xs font-mono sm:table">
                   <tbody className="divide-y divide-zinc-800/70">
                     {Object.entries(event.responseSent.headers).map(
                       ([k, v]) => (
                         <tr key={k}>
-                          <td className="w-1/3 px-3 py-2 text-sky-300">{k}</td>
+                          <td className="w-1/3 px-3 py-2 text-sky-300 break-all">
+                            {k}
+                          </td>
                           <td className="px-3 py-2 text-zinc-300 break-all">
                             {v}
                           </td>

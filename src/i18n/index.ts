@@ -163,6 +163,8 @@ const translations = {
     aiAgentBtn: "AI Agent",
     aiAgentBtnTitle: "Connect an AI Agent or CLI via live JSONL/SSE stream",
     connectAiAgent: "Connect AI Agent",
+    backToRequests: "Requests",
+    moreOptions: "More options",
   },
   "pt-BR": {
     zeroStorageBadge: "0% Storage",
@@ -324,6 +326,8 @@ const translations = {
     aiAgentBtn: "AI Agent",
     aiAgentBtnTitle: "Conectar Agente de IA ou CLI via stream JSONL/SSE ao vivo",
     connectAiAgent: "Conectar Agente de IA",
+    backToRequests: "Requisições",
+    moreOptions: "Mais opções",
   },
 } as const;
 
