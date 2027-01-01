@@ -34,7 +34,20 @@ import { attachWebSocketServer } from "./ws.ts";
 setTimingSafeEqualImpl((a, b) => crypto.timingSafeEqual(a, b));
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DEFAULT_DIST_CLIENT_DIR = path.resolve(__dirname, "..", "dist", "client");
+const CF_ASSETS_DIR = path.resolve(
+  __dirname,
+  "..",
+  ".cloudflare",
+  "output",
+  "v1",
+  "workers",
+  "default",
+  "assets"
+);
+const LEGACY_DIST_CLIENT_DIR = path.resolve(__dirname, "..", "dist", "client");
+const DEFAULT_DIST_CLIENT_DIR = fs.existsSync(CF_ASSETS_DIR)
+  ? CF_ASSETS_DIR
+  : LEGACY_DIST_CLIENT_DIR;
 
 const MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",

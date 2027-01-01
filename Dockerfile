@@ -5,7 +5,7 @@ COPY package.json package-lock.json ./
 RUN npm ci
 
 COPY . .
-RUN npm run build
+RUN ZEROHOOK_CLIENT_ONLY=1 npm run build
 
 FROM node:26-alpine AS runner
 WORKDIR /app
