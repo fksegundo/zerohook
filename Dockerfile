@@ -5,7 +5,7 @@ COPY package.json package-lock.json ./
 RUN npm ci
 
 COPY . .
-RUN npm run build
+RUN ZEROHOOK_CLIENT_ONLY=1 npm run build
 
 FROM node:26-alpine AS runner
 WORKDIR /app
@@ -15,7 +15,7 @@ ENV PORT=3000
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && chown -R node:node /app
 
-COPY --from=builder --chown=node:node /app/.cloudflare/output/v1/workers/default/assets ./dist/client
+COPY --from=builder --chown=node:node /app/dist/client ./dist/client
 COPY --from=builder --chown=node:node /app/server ./server
 COPY --from=builder --chown=node:node /app/shared ./shared
 
