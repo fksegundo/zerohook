@@ -15,7 +15,7 @@ ENV PORT=3000
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && chown -R node:node /app
 
-COPY --from=builder --chown=node:node /app/dist/client ./dist/client
+COPY --from=builder --chown=node:node /app/.cloudflare/output/v1/workers/default/assets ./dist/client
 COPY --from=builder --chown=node:node /app/server ./server
 COPY --from=builder --chown=node:node /app/shared ./shared
 
